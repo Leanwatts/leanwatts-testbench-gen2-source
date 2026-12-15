@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .serial_numbers import validate_serial
 from .workspace_identity import WorkspaceIdentity
+from .station_identity import station_operator
 
 
 def _label(text="", *, large=False):
@@ -37,7 +38,7 @@ def _target_identity(target):
 
 
 class FirmwareProfileDialog(QDialog):
-    """Collect an admin-approved image and separately installed vendor tool."""
+    """Collect the approved image and separately installed vendor tool."""
     def __init__(self, existing=None, target=None, config=None, parent=None):
         super().__init__(parent)
         self.profile = None
@@ -175,7 +176,6 @@ class FirmwareProgramConfirmDialog(QDialog):
 
 
 class FirmwarePage(QWidget):
-    sign_in_requested = Signal()
     context_changed = Signal()
     setup_requested = Signal()
     discover_requested = Signal()
@@ -216,11 +216,10 @@ class FirmwarePage(QWidget):
         self.identity = WorkspaceIdentity()
         self.variant = self.identity.variant
         self.context = self.identity.operator
-        self.identity.sign_in_requested.connect(self.sign_in_requested.emit)
         self.identity.changed.connect(self.context_changed.emit)
         header.addWidget(self.identity, 1)
         self.setup_button = QPushButton("Firmware setup")
-        self.setup_button.setToolTip("Administrator approval is required to change firmware or programmer settings.")
+        self.setup_button.setToolTip("Choose and approve the firmware image and programmer settings for this variant.")
         self.setup_button.clicked.connect(self.setup_requested.emit)
         header.addWidget(self.setup_button)
         setup.body.addLayout(header)
@@ -295,7 +294,7 @@ class FirmwarePage(QWidget):
         body.addLayout(footer)
 
     def refresh_context(self, recipe=None, operator=None, busy=False, readiness=""):
-        self._recipe, self._operator = recipe, copy.deepcopy(operator)
+        self._recipe, self._operator = recipe, copy.deepcopy(operator or station_operator())
         self._external_busy = bool(busy)
         self._readiness = str(readiness or "")
         self.identity.set_operator(operator)
@@ -349,8 +348,7 @@ class FirmwarePage(QWidget):
             reason = "Programming in progress."
         elif locked and not reason:
             reason = "Wait for the active operation to finish."
-        reason = reason or ("Sign in with your operator ID." if not self._operator else
-                            "Choose a saved variant here." if self._recipe is None else
+        reason = reason or ("Choose a saved variant here." if self._recipe is None else
                             "Click Find programmer and select GD-Link." if not self.selected_target else
                             "Open Firmware setup and approve firmware for this variant." if not configured else serial_error)
         self.start_button.setEnabled(not locked and ready and not reason)

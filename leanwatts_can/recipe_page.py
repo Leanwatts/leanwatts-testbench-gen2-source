@@ -57,6 +57,31 @@ def caption(value):
     return label
 
 
+def validate_profile_records(records):
+    """Raise ValueError/KeyError/TypeError unless every saved variant record is usable.
+
+    Shared by RecipePage.load and the bundled-recipe seeding so both judge a
+    profiles.json file by exactly the same rule.
+    """
+    fields = EDITABLE_FIELDS + AUTOMATIC_FIELDS
+    for record in records:
+        recipe = Recipe.from_dict(record["recipe"])
+        if not isinstance(record["recipe"].get("name"), str) or not recipe.name.strip():
+            raise ValueError("A saved variant must have a name.")
+        if not isinstance(recipe.device_settings, dict) or not isinstance(recipe.termination_test, dict):
+            raise ValueError("Saved charger and cutoff settings must be named values.")
+        numbers = [getattr(recipe, key) for key in fields
+                   if getattr(recipe, key) is not None or key not in
+                   ("cc_test_load_voltage", "voltage_test_load_current")]
+        numbers += list(recipe.charger_values().values())
+        numbers += list(recipe.device_settings.values())
+        numbers += [value for key, value in recipe.termination_test.items() if key != "enabled"]
+        if any(type(value) not in (int, float) or not math.isfinite(value) for value in numbers):
+            raise ValueError("Saved numeric settings must be finite numbers.")
+        if type(record.get("revision")) is not int or record["revision"] < 1:
+            raise ValueError("Invalid recipe revision.")
+
+
 def atomic_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -335,33 +360,24 @@ class RecipePage(QWidget):
             message += " Blank numeric fields were saved as 0."
         self._set_status(message, "ready" if ready else "draft")
 
-    def load(self):
+    def load(self, preselect=()):
+        """Read profiles.json. ``preselect`` names recipes to open on, e.g. ones just seeded."""
         path = self.data_dir / "profiles.json"
         if path.exists():
             try:
                 records = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(records, list):
                     raise ValueError("Recipe file must contain a list.")
-                for record in records:
-                    recipe = Recipe.from_dict(record["recipe"])
-                    if not isinstance(record["recipe"].get("name"), str) or not recipe.name.strip():
-                        raise ValueError("A saved variant must have a name.")
-                    if not isinstance(recipe.device_settings, dict) or not isinstance(recipe.termination_test, dict):
-                        raise ValueError("Saved charger and cutoff settings must be named values.")
-                    numbers = [getattr(recipe, key) for key in self.fields
-                               if getattr(recipe, key) is not None or key not in
-                               ("cc_test_load_voltage", "voltage_test_load_current")]
-                    numbers += list(recipe.charger_values().values())
-                    numbers += list(recipe.device_settings.values())
-                    numbers += [value for key, value in recipe.termination_test.items() if key != "enabled"]
-                    if any(type(value) not in (int, float) or not math.isfinite(value) for value in numbers):
-                        raise ValueError("Saved numeric settings must be finite numbers.")
-                    if type(record.get("revision")) is not int or record["revision"] < 1:
-                        raise ValueError("Invalid recipe revision.")
+                validate_profile_records(records)
                 self.records = records
             except Exception as exc:
                 self._load_error = f"Saved recipes could not be read: {exc}. The existing file has been preserved."
-        self._populate(0)
+        # No last-used variant is stored anywhere, so every start opens on the first record,
+        # except for a recipe the caller preselects (a bundled recipe added at this start-up).
+        wanted = {name.casefold() for name in preselect}
+        first = next((i for i, record in enumerate(self.records)
+                      if record["recipe"]["name"].casefold() in wanted), 0)
+        self._populate(first)
         if not self.records:
             self.new_variant()
         if self._load_error:

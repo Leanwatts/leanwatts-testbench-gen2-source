@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication
 
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can.outbox import Outbox, report_client_id
 from leanwatts_can.session_history import SessionHistoryPage
 from leanwatts_can.session_page import SessionPage
@@ -28,8 +29,7 @@ class IdleRefreshTests(unittest.TestCase):
         self.data = Path(self.tmp.name)
         self.page = SessionPage(self.data, None, SessionStore(self.data))
         self.page.timer.stop()
-        self.page.accounts.upsert_operator("OP", "Operator", "password", role="admin")
-        operator = self.page.accounts.authenticate("OP", "password")
+        operator = station_operator()
         self.page._session = self.page.store.start(operator, mode="both_required")
         self.page._authenticated_operator = operator
         self.page.live_run_factory = Mock(return_value=Mock())
@@ -75,7 +75,7 @@ class IdleRefreshTests(unittest.TestCase):
         self.page.live_readiness.return_value = ""
         self.assertEqual(self.page._readiness("calibration"), "")
         self.page._authenticated_operator = None
-        self.assertEqual(self.page._readiness("calibration"), "Start or resume an operator session.")
+        self.assertEqual(self.page._readiness("calibration"), "Start or resume a session.")
 
 
 class HistoryStatusTests(unittest.TestCase):

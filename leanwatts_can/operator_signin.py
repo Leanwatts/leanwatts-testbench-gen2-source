@@ -58,6 +58,18 @@ def threadpool_submit(work, deliver):
     QThreadPool.globalInstance().start(_Job(work, deliver))
 
 
+class OfflineStationAccounts:
+    """Offline identity when Ops cannot be reached. Since 1.1.17 the station has no operator accounts,
+    so no password can be checked here: the typed employee number is recorded as given and the result
+    is marked offline (method "local") so nobody mistakes it for a verified sign-in."""
+
+    def authenticate(self, employee_id, password):
+        number = (employee_id or "").strip().upper()
+        if not number:
+            raise ValueError("Enter your employee number.")
+        return {"id": number, "name": f"{number} (offline, not verified)"}
+
+
 def sign_in_with_password(client_provider, local_accounts, employee_id, password):
     """Ops first; the local operator accounts only when Ops cannot be reached or is not configured.
     Returns SignIn. Raises ValueError (message for the operator) when the person is refused."""
@@ -330,7 +342,7 @@ class SignedInBar(QWidget):
         self.label.setObjectName("Caption")
         row.addWidget(self.label)
         self.offline_pill = theme.pill("OFFLINE", theme.WARNING, 12)
-        self.offline_pill.setToolTip("Identified by this station's own accounts because Ops could not be reached.")
+        self.offline_pill.setToolTip("Ops could not be reached: your employee number is recorded but could not be verified.")
         self.offline_pill.hide()
         row.addWidget(self.offline_pill)
         row.addStretch(1)

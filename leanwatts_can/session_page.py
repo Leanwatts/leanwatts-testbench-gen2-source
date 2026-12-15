@@ -18,12 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .account_settings import LoginDialog
+from .station_identity import station_operator
 from .automation import AutomationSettings, DemoBench
 from .core import Recipe
 from .production_flow import ProductionFlow, validate_test_recipe
 from .session_seed import select_session_seed, starting_point_text
-from .session_store import OperatorStore, SessionStore, is_test_stage, test_stage_name
+from .session_store import SessionStore, is_test_stage, test_stage_name
 from .serial_numbers import validate_serial
 from . import work_order_list as wol
 from .worklist import OK as WORKLIST_OK, Worklist, classify, normalise_scan
@@ -204,7 +204,6 @@ class SessionPage(QWidget):
         self.data_dir = Path(data_dir)
         self.legacy_page = legacy_page
         self.store = store
-        self.accounts = OperatorStore(self.data_dir)
         self.records = []
         self.live_run_factory = None
         self.live_readiness = lambda process: "Choose the load connection in Load setup."
@@ -236,6 +235,9 @@ class SessionPage(QWidget):
         self.sign_off_work_order = None
         # Injected by the app: the configured station name, stamped on each attempt when it begins.
         self.station_name = lambda: ""
+        # Set by the window: (session, serial) -> status text. Queues the finished unit's report (1.1.17).
+        self.auto_report = None
+        self._attempt_report_serial = None
         self._worklist = None
         self._downloading = False
         self._download_generation = 0
@@ -287,7 +289,7 @@ class SessionPage(QWidget):
         session.body.setContentsMargins(18, 12, 18, 12)
         session.body.setSpacing(6)
         session.body.addWidget(caption("Calibration session", large=True))
-        self.session_identity = caption("Log in to begin a production session.")
+        self.session_identity = caption("Start a session to begin production.")
         session.body.addWidget(self.session_identity)
         self.session_totals = caption("One combined report for all chargers in the session.")
         session.body.addWidget(self.session_totals)
@@ -351,7 +353,7 @@ class SessionPage(QWidget):
         worklist_row.addWidget(self.download_serials)
         self.sign_off_button = QPushButton("Sign off")
         self.sign_off_button.setMinimumHeight(34)
-        self.sign_off_button.setToolTip("Close this work order on the dashboard (asks for your login)")
+        self.sign_off_button.setToolTip("Close this work order on the dashboard")
         self.sign_off_button.clicked.connect(self._sign_off)
         worklist_row.addWidget(self.sign_off_button)
         unit.body.addLayout(worklist_row)
@@ -651,19 +653,7 @@ class SessionPage(QWidget):
         if self.sign_off_work_order is None:
             self.detail.setText("Dashboard not configured")
             return
-        try:
-            if not self.accounts.list_operators():
-                self.detail.setText("Create the first administrator and operator accounts in Settings.")
-                self.settings_requested.emit()
-                return
-        except Exception as exc:
-            self.detail.setText(str(exc))
-            return
-        login = LoginDialog(self.accounts, self, title="Sign off work order")
-        if login.exec() != QDialog.DialogCode.Accepted or not login.operator:
-            self.detail.setText("Sign-off cancelled. Nothing was recorded.")
-            return
-        operator = login.operator
+        operator = station_operator()
         identity = f"{operator['name']} ({operator['id']})"
         row = self._signoff_row(reference)
         confirm = SignOffDialog(reference, row.untested if row else None, row.total if row else None, self)
@@ -775,19 +765,8 @@ class SessionPage(QWidget):
         if self.busy:
             return
         try:
-            if not self.accounts.list_operators():
-                self.detail.setText("Create the first administrator and operator accounts in Settings.")
-                self.settings_requested.emit()
-                return
-            login = LoginDialog(self.accounts, self, title="Resume session" if self._session else "Start session")
-            if login.exec() != QDialog.DialogCode.Accepted:
-                return
-            operator = login.operator
-            if self._session:
-                owner = self._session.get("operator", {}).get("id")
-                if operator["id"] != owner and operator.get("role") != "admin":
-                    raise ValueError("Resume using this session's operator ID, or an administrator account.")
-            else:
+            operator = station_operator()
+            if not self._session:
                 choice = SessionModeDialog(self)
                 if choice.exec() != QDialog.DialogCode.Accepted:
                     return
@@ -796,10 +775,8 @@ class SessionPage(QWidget):
                 self.serial.clear()
                 self._identity_changed()
             self._authenticated_operator = operator
-            same_operator = operator["id"] == self._session.get("operator", {}).get("id")
-            self.stage.setText("Session started" if same_operator else "Recovered session")
-            self.detail.setText("Choose the variant and scan the first charger. Each completed unit joins this session report."
-                                if same_operator else "Close this recovered session, then start a new session under your own operator ID.")
+            self.stage.setText("Session started")
+            self.detail.setText("Choose the variant and scan the first charger. Each completed unit joins this session report.")
             self.serial.setFocus()
             self.report_saved.emit()
         except Exception as exc:
@@ -867,9 +844,7 @@ class SessionPage(QWidget):
 
     def _compute_stored_readiness(self, process):
         if not self._session or not self._authenticated_operator:
-            return "Start or resume an operator session."
-        if self._authenticated_operator.get("id") != self._session.get("operator", {}).get("id"):
-            return "Close this recovered session, then start a session under your own operator ID."
+            return "Start or resume a session."
         reason = self.store.process_readiness(run_calibration=process == "calibration", run_tests=process == "test_only")
         if reason:
             return reason
@@ -907,9 +882,6 @@ class SessionPage(QWidget):
             return
         try:
             record = copy.deepcopy(self.records[self.variant.currentIndex()])
-            operator_id = self._authenticated_operator["id"]
-            if not any(item["id"] == operator_id and item.get("enabled") for item in self.accounts.list_operators()):
-                raise ValueError("This operator account is disabled. Close the session and contact an administrator.")
             recipe = Recipe.from_dict(record["recipe"])
             run_tests = process == "test_only"
             run_calibration = process != "test_only"
@@ -925,6 +897,7 @@ class SessionPage(QWidget):
                 self._lock_controls()
                 return
             self._attempt_serial = serial if serial_override else None
+            self._attempt_report_serial = serial
             self._cancel.clear()
             # These factory builders run on Qt's thread to freeze widget state.
             # Only the returned factories may open instruments on the worker.
@@ -1074,6 +1047,7 @@ class SessionPage(QWidget):
                     self._session = self.store.active()
                     self._last_report = ((self._session or {}).get("report_paths") or {}).get("html")
                     self.report_saved.emit()
+                    self._auto_report()
                     self.serial.selectAll()
                     self.serial.setFocus()
             except Exception as exc:
@@ -1085,6 +1059,7 @@ class SessionPage(QWidget):
                 self.report_status.setText("The attempt is recorded as unsuccessful in this session."
                                            if self._attempt_recorded else "The attempt could not be saved. Review the error before starting another charger.")
                 self.report_saved.emit()
+                self._auto_report()
         if self._future is None and self.snapshot and self.snapshot.get("is_running"):
             self._future = self._executor.submit(self._tick_worker, self._stop_pending)
         self._render_session()
@@ -1104,9 +1079,22 @@ class SessionPage(QWidget):
                 self.error_tile.set("—")
         self._lock_controls()
 
+    def _auto_report(self):
+        """Queue the finished unit's report for the dashboard. Never raises, never touches the unit's result."""
+        hook, serial = self.auto_report, self._attempt_report_serial
+        self._attempt_report_serial = None
+        if hook is None or not serial or not self._attempt_recorded:
+            return
+        try:
+            message = hook(self.store.active(), serial)
+        except Exception as exc:
+            message = f"Report not queued: {exc}"
+        if message:
+            self.report_status.setText(f"{self.report_status.text()}\n{message}" if self.report_status.text() else message)
+
     def _render_session(self):
         if not self._session:
-            self.session_identity.setText("Log in to begin a production session.")
+            self.session_identity.setText("Start a session to begin production.")
             self.session_totals.setText("One combined report for all chargers in the session.")
             self.session_mode_label.setText("Choose the workflow when starting the session.")
             return

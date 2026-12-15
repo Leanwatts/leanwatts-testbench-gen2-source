@@ -1,0 +1,198 @@
+"""1.1.17: no operator login. One built-in identity; an upgraded station's old accounts and open session. Fakes only."""
+import ast
+import json
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from PySide6.QtWidgets import QApplication
+
+import leanwatts_can
+from leanwatts_can import eol_report
+from leanwatts_can.dashboard_client import DashboardClient
+from leanwatts_can.gui import CalibrationWindow
+from leanwatts_can.outbox_service import report_body
+from leanwatts_can.session_store import SessionStore
+from leanwatts_can.station_identity import (STATION_OPERATOR, STATION_SIGN_OFF_TEXT, close_foreign_session,
+                                            station_operator)
+from test_eol_report import SERIAL, pass_attempt, session as eol_session
+from test_production_sessions import production_recipe
+
+OLD_OPERATOR = {"id": "OP07", "name": "R. Kumar", "role": "operator", "enabled": True}
+RUNTIME_DIR = Path(leanwatts_can.__file__).parent
+# Kept in the tree but never imported by the running application.
+DEAD_MODULES = {"account_settings.py", "operator_page.py"}
+
+
+class IdentityTests(unittest.TestCase):
+    def test_constant_is_complete_and_copies_are_independent(self):
+        self.assertEqual(STATION_OPERATOR, {"id": "STATION", "name": "Station operator", "role": "operator", "enabled": True})
+        copy = station_operator()
+        copy["name"] = "changed"
+        self.assertEqual(station_operator(), STATION_OPERATOR)
+        self.assertEqual(STATION_SIGN_OFF_TEXT, "Station operator (STATION)")
+
+    def test_session_store_and_session_reports_accept_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SessionStore(folder)
+            started = store.start(station_operator(), mode="independent")
+            self.assertEqual(started["operator"], STATION_OPERATOR)
+            attempt = store.begin_unit("SERIAL", production_recipe(), 1, serial_override=True, station="LW-EOL-01", run_tests=False)
+            self.assertEqual(store.active()["units"][0]["operator"], {"id": "STATION", "name": "Station operator", "role": "operator"})
+            closed = SessionStore(folder).close()  # reopening records the running attempt as INTERRUPTED
+            self.assertEqual(closed["status"], "CLOSED")
+            paths = closed["report_paths"]
+            for key in ("html", "csv"):
+                text = Path(paths[key]).read_text(encoding="utf-8")
+                self.assertIn("STATION", text)
+                self.assertNotIn("None", text.split("Operator:")[-1][:40] if key == "html" else "")
+            self.assertTrue(attempt)
+
+    def test_eol_report_outbox_body_and_dashboard_signoff(self):
+        station = station_operator()
+        data = eol_session([pass_attempt(operator=dict(station))], operator=dict(station))
+        report = eol_report.build_report(data, SERIAL, station="LW-EOL-01",
+                                         now_utc=datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc))
+        self.assertEqual(report["operator"]["id"], "STATION")
+        self.assertIn("Station operator (STATION)", eol_report.render_html(report))
+        body = report_body(report, "<html/>", station="LW-EOL-01", generated_at="2026-12-02T10:00:00Z")
+        self.assertEqual(body["operator"], "Station operator (STATION)")
+        self.assertNotIn("None", body["operator"])
+        client = DashboardClient.__new__(DashboardClient)
+        client._request = Mock(return_value={"ok": True})
+        client.sign_off("WO-S00410", STATION_SIGN_OFF_TEXT, None, "LW-EOL-01")
+        self.assertEqual(client._request.call_args.args[2]["operator"], "Station operator (STATION)")
+
+
+class NoLoginTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_runtime_modules_do_not_reference_login_or_accounts(self):
+        offenders = []
+        for path in sorted(RUNTIME_DIR.glob("*.py")):
+            if path.name in DEAD_MODULES or path.name == "session_store.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.ImportFrom):
+                    names = [alias.name for alias in node.names] + [node.module or ""]
+                elif isinstance(node, ast.Name):
+                    names = [node.id]
+                elif isinstance(node, ast.Attribute):
+                    names = [node.attr]
+                if any(name in ("LoginDialog", "OperatorStore", "AccountSettings", "account_settings", "accounts_page",
+                                "list_operators", "has_accounts") for name in names):
+                    offenders.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(offenders, [])
+
+    def test_window_constructs_no_login_dialog_and_has_no_accounts_tab(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("leanwatts_can.account_settings.LoginDialog", side_effect=AssertionError("no login")) as dialog:
+            window = CalibrationWindow(Path(folder))
+            try:
+                tabs = [window.settings_page.tabText(i) for i in range(window.settings_page.count())]
+                self.assertNotIn("Operator accounts", tabs)
+                self.assertFalse(hasattr(window.test_page.identity, "login"))
+                self.assertFalse(hasattr(window.firmware_page.identity, "login"))
+                self.assertIn("Station operator", window.test_page.identity.operator.text())
+                self.assertEqual(window.test_controller._context.__self__, window.test_controller)
+            finally:
+                window.close()
+            dialog.assert_not_called()
+
+    def test_existing_operators_file_is_ignored_and_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for content in ('{"schema": 1, "operators": []}', "garbage that is not json"):
+                path = Path(folder) / "operators.json"
+                path.write_text(content, encoding="utf-8")
+                window = CalibrationWindow(Path(folder))
+                try:
+                    with patch("leanwatts_can.session_page.SessionModeDialog") as choice:
+                        choice.return_value.exec.return_value = 1
+                        choice.return_value.mode = "independent"
+                        window.operator_page._start_session()
+                    self.assertEqual(window.session_store.active()["operator"], STATION_OPERATOR)
+                    window.session_store.close()
+                finally:
+                    window.close()
+                self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+
+class UpgradeFrom1116Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def open_old_session(self, folder, *, running):
+        store = SessionStore(folder)
+        store.start(dict(OLD_OPERATOR), mode="independent")
+        if running:
+            store.begin_unit("SERIAL", production_recipe(), 1, serial_override=True, run_tests=False)
+        return store.active()["session_id"]
+
+    def test_helper_closes_only_a_foreign_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(close_foreign_session(SessionStore(folder)))
+            store = SessionStore(folder)
+            store.start(station_operator())
+            self.assertIsNone(close_foreign_session(store))
+            self.assertIsNotNone(store.active())
+
+    def test_open_session_of_a_named_operator_is_closed_not_relabelled_or_passed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session_id = self.open_old_session(folder, running=True)
+            self.assertTrue((Path(folder) / "sessions" / "active.json").exists())
+            window = CalibrationWindow(Path(folder))
+            try:
+                self.assertIsNone(window.session_store.active())
+                self.assertIsNone(window.operator_page._session)
+                self.assertFalse((Path(folder) / "sessions" / "active.json").exists())
+                self.assertIn("OP07", window.operator_page.detail.text())
+                saved = json.loads((Path(folder) / "sessions" / (session_id + ".json")).read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], "CLOSED")
+                self.assertEqual(saved["operator"], OLD_OPERATOR)
+                self.assertEqual([unit["outcome"] for unit in saved["units"]], ["INTERRUPTED"])
+                self.assertEqual(saved["units"][0]["operator"]["id"], "OP07")
+                self.assertNotIn("PASS", [unit["outcome"] for unit in saved["units"]])
+                # the station starts clean: a new session belongs to the station identity
+                with patch("leanwatts_can.session_page.SessionModeDialog") as choice:
+                    choice.return_value.exec.return_value = 1
+                    choice.return_value.mode = "independent"
+                    window.operator_page._start_session()
+                self.assertEqual(window.session_store.active()["operator"], STATION_OPERATOR)
+                self.assertNotEqual(window.session_store.active()["session_id"], session_id)
+            finally:
+                window.close()
+
+    def test_open_session_of_the_station_identity_resumes_normally(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = SessionStore(folder)
+            session_id = store.start(station_operator(), mode="test_only")["session_id"]
+            window = CalibrationWindow(Path(folder))
+            try:
+                self.assertEqual(window.session_store.active()["session_id"], session_id)
+                window.operator_page._start_session()
+                self.assertEqual(window.operator_page._authenticated_operator, STATION_OPERATOR)
+            finally:
+                window.close()
+
+    def test_a_failing_close_is_reported_not_raised(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.open_old_session(folder, running=False)
+            with patch("leanwatts_can.gui.close_foreign_session", side_effect=ValueError("disk full")):
+                window = CalibrationWindow(Path(folder))
+                try:
+                    self.assertIn("disk full", window.operator_page.detail.text())
+                finally:
+                    window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

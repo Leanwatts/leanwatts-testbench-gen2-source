@@ -13,15 +13,13 @@ import time
 import uuid
 
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtWidgets import QDialog
 
-from .account_settings import LoginDialog
 from .gdlink_cli import (discover_programmers, inspect_cli_tool, inspect_firmware,
                         validate_profile, ProgrammingJob, console_process_running)
 from .recipe_page import atomic_json
 from .serial_numbers import validate_serial
 from .version import VERSION
-from .workspace_identity import workspace_context, resolve_operator, sign_in
+from .workspace_identity import workspace_context, resolve_operator
 
 
 def recipe_fingerprint(recipe):
@@ -65,7 +63,6 @@ class FirmwareController(QObject):
         page.setup_requested.connect(self.setup)
         page.program_requested.connect(self.start)
         page.stop_requested.connect(self.stop)
-        page.sign_in_requested.connect(self.sign_in)
         page.context_changed.connect(self.refresh)
         self.timer = QTimer(self)
         self.timer.setInterval(250)
@@ -78,14 +75,6 @@ class FirmwareController(QObject):
 
     def _context(self):
         return workspace_context(self.window, self.page, self._operator)
-
-    def sign_in(self):
-        if self.busy:
-            return
-        operator = sign_in(self.window, self.page)
-        if operator:
-            self._operator = operator
-        self.refresh()
 
     def _set_future(self, kind, future):
         self._kind, self._future = kind, future
@@ -102,25 +91,23 @@ class FirmwareController(QObject):
         if self.busy:
             return
         try:
-            recipe, record, _ = self._context()
+            recipe, record, operator = self._context()
             target = self.page.selected_target
             if target is None:
                 raise ValueError("Connect GD-Link V3 and click Find programmer first.")
-            dialog = LoginDialog(self.window.accounts_page.accounts, self.page,
-                                 title="Administrator · firmware setup", admin_only=True)
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
             values = self.page.edit_profile(self._profiles.get(recipe.name), target)
             if values is None:
                 return
-            self.save_profile(values, recipe, record["revision"], target, dialog.operator)
+            self.save_profile(values, recipe, record["revision"], target, operator)
         except Exception as exc:
             self.page.set_status("Setup not saved: " + str(exc))
 
-    def save_profile(self, values, recipe, revision, target, administrator):
-        """Persist only an inspected image and explicitly approved production setup."""
-        if not isinstance(administrator, dict) or administrator.get("role") != "admin":
-            raise ValueError("An administrator must approve firmware settings.")
+    def save_profile(self, values, recipe, revision, target, approver):
+        """Persist only an inspected image and explicitly approved production setup.
+
+        Since 1.1.17 anyone at the station may approve; the approver recorded is the station identity."""
+        if not isinstance(approver, dict) or not approver.get("id"):
+            raise ValueError("Firmware settings need an approving identity.")
         if target is None:
             raise ValueError("Select an identified GD-Link programmer.")
         tool = inspect_cli_tool(values.get("cli_path", ""))
@@ -138,7 +125,7 @@ class FirmwareController(QObject):
             firmware_sha256=image.sha256, variant=recipe.name, recipe_revision=revision,
             recipe_fingerprint=recipe_fingerprint(recipe), target_identity=target.identity,
             approval_scope="firmware_for_variant",
-            programmer_serial=target.serial_number, approved_by=administrator["id"],
+            programmer_serial=target.serial_number, approved_by=approver["id"],
             approved_at=datetime.now(timezone.utc).isoformat(), target_mcu_verified=False)
         updated = copy.deepcopy(self._profiles)
         updated[recipe.name] = saved
@@ -212,7 +199,7 @@ class FirmwareController(QObject):
                 validated = validate_profile(profile)
                 image = inspect_firmware(Path(profile["firmware_path"]), validated)
                 if image.sha256 != profile["firmware_sha256"]:
-                    raise ValueError("Firmware image changed after administrator approval.")
+                    raise ValueError("Firmware image changed after it was approved.")
                 result = ProgrammingJob(target, validated, image, cancel=self._cancel,
                     event_sink=event_sink, evidence_dir=folder,
                     ac_off_confirmed=payload.get("ac_off_confirmed") is True and payload.get("fixture_power_confirmed") is True).run()

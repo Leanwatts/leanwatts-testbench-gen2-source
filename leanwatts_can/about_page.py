@@ -56,7 +56,7 @@ class AboutPage(QWidget):
         release.body.addWidget(update)
         details.addWidget(release, 1)
         station = theme.Card("Station records", "Stored on this laptop")
-        label = QLabel("Recipes, operator accounts, connection settings and session reports stay with this station when the application is updated.")
+        label = QLabel("Recipes, connection settings and session reports stay with this station when the application is updated.")
         label.setWordWrap(True)
         station.body.addWidget(label)
         self.data_path = QLineEdit(str(self.data_dir))

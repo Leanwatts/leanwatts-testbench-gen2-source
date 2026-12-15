@@ -14,10 +14,9 @@ CLOCK_WARNING_SECONDS = 300
 
 
 class DashboardSettingsPage(QWidget):
-    def __init__(self, settings, *, can_configure=lambda: True, on_saved=lambda: None, parent=None):
+    def __init__(self, settings, *, on_saved=lambda: None, parent=None):
         super().__init__(parent)
         self.settings = settings
-        self.can_configure = can_configure
         self.on_saved = on_saved
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dashboard-test")
         self._future = None
@@ -75,15 +74,7 @@ class DashboardSettingsPage(QWidget):
         }[storage]
         self.storage.setText(text)
 
-    def _allowed(self):
-        if self.can_configure():
-            return True
-        self.status.setText("Administrator approval is needed to change dashboard settings.")
-        return False
-
     def _save(self):
-        if not self._allowed():
-            return
         try:
             self.settings.save(base_url=self.address.text(), station_name=self.station.text())
             typed = self.api_key.text()
@@ -101,14 +92,12 @@ class DashboardSettingsPage(QWidget):
         self.on_saved()
 
     def _forget(self):
-        if not self._allowed():
-            return
         self.settings.forget_key()
         self._refresh_storage()
         self.status.setText("Saved API key removed.")
 
     def _test(self):
-        if self._future is not None or not self._allowed():
+        if self._future is not None:
             return
         try:
             client = self.settings.client()

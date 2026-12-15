@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication, QScrollArea
 
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can import theme
 from leanwatts_can.core import Recipe
 from leanwatts_can.gui import CalibrationWindow
@@ -114,8 +115,7 @@ class LiveAutomationUiTests(unittest.TestCase):
         self.page.timer.stop()
         self.window.legacy_page.mode_select.setCurrentIndex(2)
         self.window.load_setup.port.setCurrentText("COM11")
-        self.page.accounts.upsert_operator("OP", "Operator", "password", role="admin")
-        operator = self.page.accounts.authenticate("OP", "password")
+        operator = station_operator()
         self.page._session = self.page.store.start(operator)
         self.page._authenticated_operator = operator
         self.page.serial.setText("WO-S00430-1-001")

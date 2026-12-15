@@ -39,18 +39,12 @@ LIST = {"generated_at": NOW.isoformat(), "work_orders": [
 
 
 class FakeLogin:
-    """Stands in for LoginDialog: accepted with an operator, or cancelled."""
-    result = QDialog.DialogCode.Accepted
-    operator = {"id": "1042", "name": "Asha", "role": "operator", "enabled": True}
+    """Tripwire standing in for LoginDialog: since 1.1.17 nothing may ever construct one."""
     created = []
 
-    def __init__(self, accounts, parent=None, *, title="", admin_only=False):
-        self.admin_only, self.title = admin_only, title
-        self.operator = type(self).operator
-        type(self).created.append(self)
-
-    def exec(self):
-        return type(self).result
+    def __init__(self, *args, **kwargs):
+        type(self).created.append((args, kwargs))
+        raise AssertionError("A login dialog must never be created")
 
 
 class Base(unittest.TestCase):
@@ -70,8 +64,6 @@ class Base(unittest.TestCase):
         self.window = CalibrationWindow(Path(self.temp.name))
         self.page = self.window.operator_page
         self.page.timer.stop()
-        self.page.accounts.upsert_operator("1042", "Asha", "password", role="admin")
-        FakeLogin.result = QDialog.DialogCode.Accepted
         FakeLogin.created = []
 
     def tearDown(self):
@@ -263,13 +255,13 @@ class RefreshTests(Base):
 class SignOffTests(Base):
     def setUp(self):
         super().setUp()
-        self.patches = [patch("leanwatts_can.session_page.LoginDialog", FakeLogin)]
+        self.patches = [patch("leanwatts_can.account_settings.LoginDialog", FakeLogin)]
         for item in self.patches:
             item.start()
         self.confirm = patch.object(SignOffDialog, "exec", return_value=QDialog.DialogCode.Accepted)
         self.confirm.start()
         self.answer = {"wo_number": "WO-S00410", "already_signed_off": False,
-                       "signoff": {"signed_off_at": NOW.isoformat(), "operator": "Asha (1042)", "note": "ok",
+                       "signoff": {"signed_off_at": NOW.isoformat(), "operator": "Station operator (STATION)", "note": "ok",
                                    "untested_count": 50, "total_units": 50, "station": "Bench 1"}}
         self.post = Mock(return_value=self.answer)
         self.page.sign_off_work_order = self.post
@@ -308,10 +300,10 @@ class SignOffTests(Base):
             self.page.work_order.setText("WO-S00410")
             self.page.sign_off_button.click()
             self.finish()
-        self.post.assert_called_once_with("WO-S00410", "Asha (1042)", "two units returned", "Bench 1")
-        self.assertFalse(FakeLogin.created[0].admin_only)
+        self.post.assert_called_once_with("WO-S00410", "Station operator (STATION)", "two units returned", "Bench 1")
+        self.assertEqual(FakeLogin.created, [])
         self.assertIn("Signed off WO-S00410", self.page.detail.text())
-        self.assertIn("by Asha (1042)", self.page.detail.text())
+        self.assertIn("by Station operator (STATION)", self.page.detail.text())
         self.assertIn("50 untested units were recorded", self.page.detail.text())
         self.assertEqual(self.page.work_order.text(), "WO-S00410")
 
@@ -343,14 +335,6 @@ class SignOffTests(Base):
             self.finish()
         self.assertEqual(seen, [("wo-s00410", 50, 50), ("WO-UNKNOWN", None, None)])
 
-    def test_login_cancelled_posts_nothing(self):
-        FakeLogin.result = QDialog.DialogCode.Rejected
-        self.page.work_order.setText("WO-S00410")
-        self.page.sign_off_button.click()
-        self.app.processEvents()
-        self.post.assert_not_called()
-        self.assertIn("Nothing was recorded", self.page.detail.text())
-
     def test_confirm_cancelled_posts_nothing(self):
         self.confirm.stop()
         with patch.object(SignOffDialog, "exec", return_value=QDialog.DialogCode.Rejected):
@@ -360,12 +344,15 @@ class SignOffTests(Base):
         self.post.assert_not_called()
         self.assertIn("cancelled", self.page.detail.text())
 
-    def test_no_operator_accounts_posts_nothing(self):
-        with patch.object(self.page.accounts, "list_operators", return_value=[]):
-            self.page.work_order.setText("WO-S00410")
-            self.page.sign_off_button.click()
-        self.post.assert_not_called()
+    def test_sign_off_never_asks_for_a_login_and_ignores_operators_file(self):
+        (Path(self.temp.name) / "operators.json").write_text("not even json", encoding="utf-8")
+        self.page.work_order.setText("WO-S00410")
+        self.page.sign_off_button.click()
+        self.finish()
         self.assertEqual(FakeLogin.created, [])
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1], "Station operator (STATION)")
+        self.assertEqual((Path(self.temp.name) / "operators.json").read_text(encoding="utf-8"), "not even json")
 
     def test_server_error_shows_plain_message_and_records_nothing(self):
         self.post.side_effect = ValueError("Could not reach the dashboard over HTTPS.")
@@ -393,7 +380,7 @@ class SignOffTests(Base):
         self.finish()
         text = self.page.detail.text()
         self.assertTrue(text.startswith("Already signed off on "), text)
-        self.assertIn("by Asha (1042)", text)
+        self.assertIn("by Station operator (STATION)", text)
         self.assertIn("2026", text)
 
     def test_nothing_is_queued_offline(self):

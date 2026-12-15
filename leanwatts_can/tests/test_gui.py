@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QScrollArea
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can import theme
 from leanwatts_can.automation import AutomationEngine
 from leanwatts_can.core import Recipe
@@ -65,8 +66,7 @@ class GuiTests(unittest.TestCase):
         self.temp.cleanup()
 
     def login(self, page):
-        page.accounts.upsert_operator("OP", "Operator", "password", role="admin")
-        operator = page.accounts.authenticate("OP", "password")
+        operator = station_operator()
         page._session = page.store.start(operator)
         page._authenticated_operator = operator
 
@@ -175,16 +175,17 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(page.other_number.isChecked())
         self.assertIn("Other number", page.test_only.toolTip())
 
-    def test_dashboard_key_changes_need_no_administrator_login(self):
+    def test_dashboard_key_and_update_source_changes_need_no_login(self):
         page = self.window.dashboard_page
-        with patch("leanwatts_can.gui.LoginDialog") as login, patch("leanwatts_can.account_settings.LoginDialog") as login2:
-            self.assertTrue(page.can_configure())
+        with patch("leanwatts_can.account_settings.LoginDialog") as login:
             page._forget()
             self.assertEqual(page.status.text(), "Saved API key removed.")
         login.assert_not_called()
-        login2.assert_not_called()
-        # the software-update source keeps its administrator gate
-        self.assertEqual(self.window.update_page.can_configure, self.window._authorize_update_config)
+        # 1.1.17: the update source is open to everyone too; no administrator gate remains
+        self.assertFalse(hasattr(self.window.update_page, "can_configure"))
+        self.assertFalse(hasattr(self.window, "_authorize_update_config"))
+        titles = [self.window.settings_page.tabText(i) for i in range(self.window.settings_page.count())]
+        self.assertNotIn("Operator accounts", titles)
 
     def test_no_outer_scroll_and_laptop_layout(self):
         w = self.window

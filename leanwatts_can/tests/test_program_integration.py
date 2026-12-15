@@ -13,6 +13,7 @@ import zipfile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can.automation import AutomationSettings, DemoBench
 from leanwatts_can.gui import CalibrationWindow
 from leanwatts_can.production_flow import ProductionFlow
@@ -112,16 +113,16 @@ class ProgramControllerTests(unittest.TestCase):
 
     def login(self):
         page = self.window.operator_page
-        page.accounts.upsert_operator("TEST", "Tester", "password", role="admin")
-        operator = page.accounts.authenticate("TEST", "password")
+        operator = station_operator()
         self.window.test_controller._operator = operator
         self.window.test_page.variant.setCurrentIndex(0)
         return page
 
-    def test_requires_operator_without_touching_hardware(self):
+    def test_needs_no_sign_in_and_does_not_touch_hardware_without_a_variant(self):
         self.window.test_controller.start(self.payload())
         self.assertFalse(self.window.test_controller.busy)
-        self.assertIn("Sign in", self.window.test_page.status.text())
+        self.assertNotIn("Sign in", self.window.test_page.status.text())
+        self.assertFalse(hasattr(self.window.test_page, "sign_in_requested"))
         self.assertFalse((self.folder / "test_runs").exists())
         self.assertEqual(self.window.tabs.count(), 9)
 
@@ -167,18 +168,14 @@ class ProgramControllerTests(unittest.TestCase):
         recipe, record, operator = self.window.test_controller._context(self.payload()["program"])
         self.assertEqual(recipe.name, "Independent test variant")
         self.assertEqual(record["revision"], 7)
-        self.assertEqual(operator["id"], "TEST")
+        self.assertEqual(operator, station_operator())
         self.assertIsNone(self.window.session_store.active())
         self.window.test_page.identity.records[1]["recipe"]["name"] = "Edited later"
         self.assertEqual(recipe.name, "Independent test variant")
         self.assertEqual(record["recipe"]["name"], "Independent test variant")
 
-    def test_disabled_operator_and_manual_command_are_blocked_at_entry(self):
+    def test_manual_command_is_blocked_at_entry(self):
         self.login()
-        with patch.object(self.window.accounts_page.accounts, "list_operators", return_value=[]):
-            self.window.test_controller.start(self.payload())
-            self.assertFalse(self.window.test_controller.busy)
-            self.assertIn("disabled", self.window.test_page.status.text())
         self.window.legacy_page._live_future = Mock()
         self.window.legacy_page._live_operation = "send_parameters"
         try:

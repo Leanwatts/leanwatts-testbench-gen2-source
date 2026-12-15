@@ -23,7 +23,7 @@ class UpdateSettingsChecks(unittest.TestCase):
         self.network = patch("leanwatts_can.github_auth._request_json", side_effect=AssertionError("Network forbidden"))
         self.configured.start(); self.connection.start(); self.browser_mock = self.browser.start(); self.network.start()
         self.busy = False
-        self.page = UpdateSettingsPage(self.folder.name, busy_check=lambda: self.busy, can_configure=lambda: True)
+        self.page = UpdateSettingsPage(self.folder.name, busy_check=lambda: self.busy)
         self.page._timer.stop()
 
     def tearDown(self):
