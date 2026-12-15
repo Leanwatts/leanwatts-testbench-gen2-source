@@ -57,7 +57,6 @@ class CalibrationWindow(QMainWindow):
         self.setMinimumSize(1040, 680)
         self.resize(1400, 900)
         self.session_store = SessionStore(self.data_dir)
-        self._upgrade_notice = self._close_foreign_session()
         self.dashboard_settings = DashboardSettings(self.data_dir)
         self.outbox = Outbox(self.data_dir / "outbox")
         self.outbox_service = OutboxService(self.outbox, self.dashboard_settings.client,
@@ -66,9 +65,6 @@ class CalibrationWindow(QMainWindow):
         self.pdi_outbox_service = PdiOutboxService(self.pdi_outbox, self.dashboard_settings.client,
                                                    busy_check=self._update_busy)
         self._build()
-        if self._upgrade_notice:
-            self.operator_page.stage.setText("Earlier session closed")
-            self.operator_page.detail.setText(self._upgrade_notice)
         self.outbox_service.start()
         self.pdi_outbox_service.start()
         # Only the real start-up (main) adds the bundled recipes; windows built by tests do not.
@@ -125,6 +121,7 @@ class CalibrationWindow(QMainWindow):
         self.pdi_page.fetch_work_orders = self.fetch_work_orders
         self.pdi_page.fetch_pdi_results = self.fetch_pdi_results
         self.pdi_controller.retry_requested.connect(self.pdi_outbox_service.poll_now)
+        self.pdi_outbox_service.retry_message.connect(self.pdi_page.show_sync_note)
         self.pdi_page.signin.changed.connect(self._pdi_signin_changed)
         self.history_page = SessionHistoryPage(self.data_dir, self.session_store, outbox=self.outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"])
@@ -179,17 +176,28 @@ class CalibrationWindow(QMainWindow):
         self.update_page.install_started.connect(self.close)
         self.tabs.currentChanged.connect(self._tab_changed)
 
-    def _close_foreign_session(self):
-        """Upgrade from 1.1.16: close a session a named operator left open (see station_identity). Returns a notice or ''."""
+    def _close_foreign_session(self, person):
+        """After sign-in: keep an open calibration session only if this person started it; close any other
+        person's (see station_identity). Returns a notice or ''."""
         try:
-            closed = close_foreign_session(self.session_store)
+            closed = close_foreign_session(self.session_store, person.employee_id or person.name)
         except Exception as exc:
-            return "A session left open by an earlier version could not be closed: " + str(exc)
+            return "A session left open by someone else could not be closed: " + str(exc)
         if not closed:
             return ""
-        owner = (closed.get("operator") or {}).get("id", "")
-        return (f"A session left open by operator {owner} was closed when this version started. "
+        owner = (closed.get("operator") or {}).get("name") or (closed.get("operator") or {}).get("id", "")
+        return (f"An open session was closed because it was started by another person ({owner}). "
                 "Its attempts keep their recorded results; the report is in History reports.")
+
+    def _reset_person_state(self):
+        """After sign-out nothing of the last person stays on screen: scan fields, report text, PDI work order."""
+        page = self.operator_page
+        page.serial.clear()
+        page._last_report = None
+        page.report_status.setText("")
+        page.stage.setText("Signed out")
+        page.detail.setText("")
+        self.pdi_page.reset_person_state()
 
     # ---- who is signed in (Ops sign-in at start-up; see startup_gate.py and current_operator.py)
     def run_gate(self):
@@ -203,6 +211,13 @@ class CalibrationWindow(QMainWindow):
         self.user_label.setText("Signed in: " + (f"{person.name} ({person.employee_id})" if person and person.employee_id
                                                   else person.name) if person else "Not signed in")
         self.sign_out_button.setVisible(person is not None)
+        notice = self._close_foreign_session(person) if person else ""
+        if person:
+            self.operator_page._session = self.session_store.active()
+            self.operator_page.refresh()
+            if notice:
+                self.operator_page.stage.setText("Earlier session closed")
+                self.operator_page.detail.setText(notice)
         self._syncing_bar = True
         try:
             self.pdi_page.signin.set_sign_in(SignIn(person) if person else None)
@@ -237,8 +252,13 @@ class CalibrationWindow(QMainWindow):
             return False
         current_operator.clear()
         self._signed_in_changed()
+        self._reset_person_state()
         self.hide()
-        if self.run_gate():
+        try:
+            ok = self.run_gate()
+        except Exception:
+            ok = False  # whatever went wrong, nobody gets back in: the app exits cleanly
+        if ok:
             self.show()
             return True
         self.close()

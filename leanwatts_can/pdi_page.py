@@ -149,20 +149,42 @@ class RangeDialog(QDialog):
         body.addWidget(caption("Last four digits of the AKASA serial that belong to this work order. "
                                "Range changes are kept in the session history."))
         form = QFormLayout()
-        low, high = bounds or (1, 100)  # bounds: the first and last unit Ops lists for the work order
+        self.bounds = bounds  # the first and last unit Ops lists; a hint only, any 1-9999 range may be chosen
         self.first = QSpinBox()
-        self.first.setRange(low, high)
+        self.first.setRange(1, 9999)
         self.first.setValue(first)
         self.last = QSpinBox()
-        self.last.setRange(low, high)
+        self.last.setRange(1, 9999)
         self.last.setValue(last)
         form.addRow("First", self.first)
         form.addRow("Last", self.last)
         body.addLayout(form)
+        self.hint = QLabel("")
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet(f"color: {theme.WARNING};")
+        body.addWidget(self.hint)
+        self.first.valueChanged.connect(self._update_hint)
+        self.last.valueChanged.connect(self._update_hint)
+        self._update_hint()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         body.addWidget(buttons)
+
+
+    def _update_hint(self, *_):
+        self.hint.setText(range_hint(self.bounds, self.first.value(), self.last.value()))
+
+
+def range_hint(bounds, first, last):
+    """Visible warning when the chosen range reaches outside the units Ops lists ('' when inside or unknown)."""
+    if not bounds:
+        return ""
+    low, high = bounds
+    if first < low or last > high:
+        return (f"Outside the units Ops lists for this work order ({int(low):04d}\u2013{int(high):04d}). "
+                "Each OEM serial is still checked against the Ops list when scanned.")
+    return ""
 
 
 class DispatchDateDialog(QDialog):
@@ -200,6 +222,8 @@ class PdiPage(QWidget):
         self._wo_cache = wol.WorkOrderCache(data_dir) if data_dir is not None else None
         self._worklist = None
         self._worklist_ref = ""
+        self._last_wo_text = ""
+        self._sync_note = ""
         self._loading_ref = ""
         self._worklist_generation = 0
         self._orders_generation = 0
@@ -312,11 +336,17 @@ class PdiPage(QWidget):
         self.last_spin = QSpinBox()
         self.last_spin.setRange(1, 100)
         self.last_spin.setValue(100)
+        self.first_spin.valueChanged.connect(self._update_range_hint)
+        self.last_spin.valueChanged.connect(self._update_range_hint)
         range_row.addWidget(self.first_spin)
         range_row.addWidget(QLabel("to"))
         range_row.addWidget(self.last_spin)
         range_row.addStretch(1)
         form.addRow("Serial positions (last 4 digits)", range_row)
+        self.range_hint = QLabel("")
+        self.range_hint.setWordWrap(True)
+        self.range_hint.setStyleSheet(f"color: {theme.WARNING};")
+        form.addRow("", self.range_hint)
         self.stage = QComboBox()
         self.stage.setMinimumHeight(36)
         for value, label in STAGES:
@@ -654,6 +684,9 @@ class PdiPage(QWidget):
     # ------------------------------------------------------------------ start screen actions
     def _work_order_edited(self, *_):
         text = self.work_order.text().strip().upper()
+        if text == self._last_wo_text:
+            return  # nothing actually changed (a list refresh must not restart the download)
+        self._last_wo_text = text
         if self._worklist is not None and text != self._worklist_ref:
             self._worklist = None
         self._worklist_generation += 1  # an answer for the old text no longer applies
@@ -673,9 +706,8 @@ class PdiPage(QWidget):
         wo = self.mode == "wo"
         ready = self._worklist is not None
         if wo and ready:
-            found = pdi_worklist.facts(self._worklist)
-            self.first_spin.setRange(found.first, found.last)
-            self.last_spin.setRange(found.first, found.last)
+            self.first_spin.setRange(1, 9999)  # prefilled from Ops, not clamped: a hint shows when it leaves Ops's units
+            self.last_spin.setRange(1, 9999)
             self.first_spin.setEnabled(True)
             self.last_spin.setEnabled(True)
         elif wo:
@@ -686,6 +718,14 @@ class PdiPage(QWidget):
             self.last_spin.setRange(1, 100)
             self.first_spin.setEnabled(True)
             self.last_spin.setEnabled(True)
+        self._update_range_hint()
+
+    def _update_range_hint(self, *_):
+        bounds = None
+        if self.mode == "wo" and self._worklist is not None:
+            found = pdi_worklist.facts(self._worklist)
+            bounds = (found.first, found.last)
+        self.range_hint.setText(range_hint(bounds, self.first_spin.value(), self.last_spin.value()))
 
     def _download(self):
         """Ask Ops for the typed work order's serial list. Runs on a worker; the answer returns by signal."""
@@ -742,12 +782,12 @@ class PdiPage(QWidget):
             return
         self._worklist, self._worklist_ref = worklist, worklist.wo_number.upper()
         self._apply_range_state()
-        self.first_spin.setValue(found.first)  # prefilled from Ops: lowest and highest unit sequence
-        self.last_spin.setValue(found.last)
+        if self.mode == "wo":
+            self.first_spin.setValue(found.first)  # prefilled from Ops: lowest and highest unit sequence
+            self.last_spin.setValue(found.last)
         tested_text = (f"{tested} already PDI-tested" if tested is not None else "PDI-tested count not available from Ops")
         self.worklist_status.setText(f"{worklist.wo_number}: Ops lists {found.units} unit{'s' if found.units != 1 else ''} "
                                      f"(positions {found.first:04d}–{found.last:04d}) · {tested_text}.")
-        self.refresh_work_orders()
 
     # --- work-order dropdown (same list, cache and widget as the Session tab) ---
     def refresh_work_orders(self):
@@ -938,6 +978,30 @@ class PdiPage(QWidget):
                 self.table.setItem(index, column, item)
         self._queue_status()
 
+    def reset_person_state(self):
+        """After sign-out: nothing typed or shown for the last person stays (work order, serials, results, sync note)."""
+        self._auto_timer.stop()
+        self._worklist_generation += 1
+        self._worklist, self._worklist_ref, self._loading_ref = None, "", ""
+        self._sync_note = ""
+        self.work_order.setText("")
+        self._last_wo_text = ""
+        self.worklist_status.setText("")
+        self.start_error.clear()
+        self.akasa_serial.clear()
+        self.oem_serial.clear()
+        self.scan_status.setText("")
+        self.send_status.setText("")
+        self.result_banner.setText("No test yet")
+        self.first_spin.setValue(1)
+        self.last_spin.setValue(100)
+        self._apply_range_state()
+
+    def show_sync_note(self, text):
+        """Why the last Retry sent nothing (paused, busy...); cleared by the next Retry that goes through."""
+        self._sync_note = str(text or "")
+        self._queue_status()
+
     def _queue_status(self):
         session = self.controller.session
         if session is None or session.mode != "wo":
@@ -960,6 +1024,8 @@ class PdiPage(QWidget):
             text = f"Ops sync: all {status['sent']} result{'s' if status['sent'] != 1 else ''} sent"
         else:
             text = "Ops sync: nothing sent yet"
+        if self._sync_note:
+            text += " · " + self._sync_note
         self.send_status.setText(text)
         self.retry_button.setVisible(bool(status["dead"] or status["failed"]))
 

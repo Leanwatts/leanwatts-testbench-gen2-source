@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QDialog
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can import theme
 from leanwatts_can import work_order_list as wol
 from leanwatts_can.gui import CalibrationWindow

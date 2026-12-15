@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QScrollArea
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can.test_program_page import TestProgramPage
 from leanwatts_can.test_programs import DEFAULT_FILENAME
 

@@ -113,9 +113,12 @@ class PdiController(QObject):
         service = self.service
         if service is None:
             raise ValueError("The PDI records could not be opened: " + self._service_error)
-        self.session = service.resume_session(session_id)
-        if self.operator is not None and hasattr(self.session, "set_operator"):
-            self.session.set_operator(self.operator)  # attempts from now on are recorded under the person signed in now
+        session = service.resume_session(session_id)
+        owner = getattr(session, "operator", None)
+        if self.operator is not None and owner is not None and (owner.employee_id or None) != (self.operator.employee_id or None):
+            # never overwrite the session's operator: it stays with the person who started it
+            raise ValueError(f"Started by {owner.name or 'someone else'}; that person must end it, or sign in as them.")
+        self.session = session
         return self.session
 
     def pause_session(self):

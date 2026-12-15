@@ -90,10 +90,14 @@ class PdiEngineIntegrationTests(unittest.TestCase):
     def test_save_exit_and_resume_keep_the_session_and_use_the_signed_in_operator(self):
         self.run_unit("25A712260001SB50AL", "WO-S00479-1-001")
         self.page._save_exit()
-        self.page.signin.set_sign_in(SignIn(Operator("Meena", None, "web")))
+        self.page.signin.set_sign_in(SignIn(Operator("Meena", "LW-200", "web")))
         self.page.refresh_start()
+        self.page._resume()  # started by LW-131: another employee may not take it over
+        self.assertIsNone(self.controller.session)
+        self.assertIn("that person must end it", self.page.start_error.text())
+        self.page.signin.set_sign_in(SignIn(Operator("Same person", "LW-131", "web")))
         self.page._resume()
-        self.assertEqual(self.controller.session.operator.name, "Meena")
+        self.assertEqual(self.controller.session.operator.employee_id, "LW-131")
         self.assertEqual(self.page.table.rowCount(), 1)
 
     def test_individual_session_runs_and_sends_nothing(self):

@@ -5,7 +5,7 @@ import copy
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
 from .core import Recipe
-from .current_operator import current_operator
+from .current_operator import current_operator, current_operator_or_none
 
 
 class WorkspaceIdentity(QWidget):
@@ -55,7 +55,11 @@ class WorkspaceIdentity(QWidget):
         return copy.deepcopy(self.records[index]) if 0 <= index < len(self.records) else None
 
     def set_operator(self, operator):
-        operator = operator or current_operator()
+        operator = operator or current_operator_or_none()
+        if not operator:
+            self.operator.setText("Not signed in")
+            self.operator.setToolTip("Sign in with your Ops login to start anything.")
+            return
         self.operator.setText(str(operator.get("name") or operator.get("id")))
         self.operator.setToolTip("Operator ID: " + str(operator.get("id", "")))
 

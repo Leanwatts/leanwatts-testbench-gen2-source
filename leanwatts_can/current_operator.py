@@ -13,6 +13,20 @@ import copy
 from .station_identity import station_operator
 
 _person = None  # pdi.service.Operator or None
+_allow_fallback = False  # production: nothing starts without a signed-in person. Tests turn the station fallback on.
+
+
+class NotSignedIn(ValueError):
+    """Nobody has signed in with Ops, so nothing may be started or signed off."""
+
+    def __init__(self):
+        super().__init__("Sign in with your Ops login first.")
+
+
+def allow_station_fallback(flag=True):
+    """Tests and headless runs only: let ``current_operator()`` use the station identity when nobody is signed in."""
+    global _allow_fallback
+    _allow_fallback = bool(flag)
 
 
 def set_current(person):
@@ -40,10 +54,21 @@ def operator_record(person):
 
 
 def current_operator():
-    """A fresh copy of the operator of record: the signed-in person, else the station identity."""
+    """A fresh copy of the operator of record: the signed-in person. With nobody signed in it raises NotSignedIn,
+    unless a test has allowed the station identity."""
     if _person is None:
+        if not _allow_fallback:
+            raise NotSignedIn()
         return station_operator()
     return copy.deepcopy(operator_record(_person))
+
+
+def current_operator_or_none():
+    """For labels and context only: the signed-in record, the allowed fallback, or None. Never raises."""
+    try:
+        return current_operator()
+    except NotSignedIn:
+        return None
 
 
 def sign_off_text():

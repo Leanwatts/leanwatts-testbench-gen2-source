@@ -13,6 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can.core import Recipe
 from leanwatts_can.recipe_defaults import apply_automatic_settings
 from leanwatts_can.recipe_page import RecipePage

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .serial_numbers import validate_serial
 from .workspace_identity import WorkspaceIdentity
-from .current_operator import current_operator
+from .current_operator import current_operator_or_none
 
 
 def _label(text="", *, large=False):
@@ -294,7 +294,7 @@ class FirmwarePage(QWidget):
         body.addLayout(footer)
 
     def refresh_context(self, recipe=None, operator=None, busy=False, readiness=""):
-        self._recipe, self._operator = recipe, copy.deepcopy(operator or current_operator())
+        self._recipe, self._operator = recipe, copy.deepcopy(operator or current_operator_or_none())
         self._external_busy = bool(busy)
         self._readiness = str(readiness or "")
         self.identity.set_operator(operator)

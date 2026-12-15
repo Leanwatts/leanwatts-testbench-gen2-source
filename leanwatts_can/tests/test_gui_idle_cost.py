@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can.station_identity import station_operator
 from leanwatts_can.outbox import Outbox, report_client_id
 from leanwatts_can.session_history import SessionHistoryPage

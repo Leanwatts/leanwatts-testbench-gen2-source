@@ -9,6 +9,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QDialog
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can import current_operator
 from leanwatts_can.dashboard_client import DashboardError
 from leanwatts_can.gui import CalibrationWindow

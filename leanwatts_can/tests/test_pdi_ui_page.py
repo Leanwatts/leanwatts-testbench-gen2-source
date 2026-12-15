@@ -155,27 +155,32 @@ class PdiPageTests(unittest.TestCase):
         self.page._download()
         self.assertTrue(wait_for(self.app, lambda: self.page._worklist is not None))
         self.assertEqual((self.page.first_spin.value(), self.page.last_spin.value()), (7, 12))
-        self.assertEqual((self.page.first_spin.minimum(), self.page.first_spin.maximum()), (7, 12))
+        self.assertEqual((self.page.first_spin.minimum(), self.page.first_spin.maximum()), (1, 9999))  # not clamped
         self.assertTrue(self.page.first_spin.isEnabled())
         self.assertIn("4 units", self.page.worklist_status.text())
         self.assertIn("1 already PDI-tested", self.page.worklist_status.text())
-        self.page.first_spin.setValue(1)
-        self.assertEqual(self.page.first_spin.value(), 7)
+        self.page.first_spin.setValue(1)  # outside Ops's units: allowed, with a visible hint
+        self.assertEqual(self.page.first_spin.value(), 1)
+        self.assertIn("Outside the units Ops lists", self.page.range_hint.text())
+        self.page.first_spin.setValue(7)
+        self.assertEqual(self.page.range_hint.text(), "")
         self.page._start_session()
         self.assertEqual(self.controller.session.range, (7, 12))
 
-    def test_edit_range_dialog_is_bounded_by_the_ops_list(self):
+    def test_edit_range_dialog_hints_the_ops_list_without_clamping(self):
         self.start_wo(2, 4)
         from leanwatts_can import pdi_page
         seen = {}
         original = pdi_page.RangeDialog
         class Spy(original):
             def exec(self_inner):
-                seen["bounds"] = (self_inner.first.minimum(), self_inner.last.maximum())
+                seen["bounds"] = self_inner.bounds
+                seen["limits"] = (self_inner.first.minimum(), self_inner.last.maximum())
                 return 0
         with patch.object(pdi_page, "RangeDialog", Spy):
             self.page._edit_range()
-        self.assertEqual(seen["bounds"], (1, 5))
+        self.assertEqual(seen["bounds"], (1, 5))  # a hint only
+        self.assertEqual(seen["limits"], (1, 9999))
 
     def test_unreachable_ops_blocks_a_work_order_session_but_not_an_individual_test(self):
         def down(ref):
@@ -224,7 +229,16 @@ class PdiPageTests(unittest.TestCase):
         self.assertIn("1 failed to send", self.page.send_status.text())
         self.assertFalse(self.page.retry_button.isHidden())
         client.fail = False
-        self.page.retry_button.click()  # backoff skipped, sent now
+        service.retry_message.connect(self.page.show_sync_note)
+        done = []
+        service.retry_message.connect(done.append)
+        self.page.retry_button.click()  # backoff skipped, sent now on a worker thread
+        end = time.time() + 5
+        while not done and time.time() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        QApplication.processEvents()
+        self.assertEqual(done, [""])
         self.assertIn("all 1 result sent", self.page.send_status.text())
         self.assertTrue(self.page.retry_button.isHidden())
 
