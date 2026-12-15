@@ -41,6 +41,11 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.1
+- Software updates now check the Leanwatts source repository's releases, so later versions can be
+  found with Check for updates. Install 1.2.1 from the local update file once; after that, updates
+  are offered in the app. Nothing else changed from 1.2.0.
+
 WHAT IS NEW IN 1.2.0 (AKASA PDI)
 - New PDI tab: the AKASA 57 V / 25 A pre-dispatch inspection (no CAN). Pair the Maynuo load and
   the EIC analyzer on the tab, scan the AKASA serial (and the Leanwatts serial in work-order mode),
