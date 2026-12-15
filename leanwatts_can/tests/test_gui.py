@@ -188,6 +188,46 @@ class GuiTests(unittest.TestCase):
         titles = [self.window.settings_page.tabText(i) for i in range(self.window.settings_page.count())]
         self.assertNotIn("Operator accounts", titles)
 
+    def test_home_separates_pdi_recipes_from_calibration(self):
+        w = self.window
+        w.show()
+        self.app.processEvents()
+
+        def visible():
+            return [w.tabs.tabText(i) for i in range(w.tabs.count()) if w.tabs.isTabVisible(i)]
+
+        self.assertEqual(visible(), ["Home", "Settings"])
+        w.tabs.setCurrentWidget(w.settings_page)
+        w.tabs.setCurrentWidget(w.home_page)
+        w.gen1_card.click()
+        self.assertIs(w.tabs.currentWidget(), w.pdi_page)
+        self.assertEqual(visible(), ["Home", "PDI", "Recipes", "Settings"])
+        w._scan_shortcut()
+        self.assertIs(w.tabs.currentWidget(), w.pdi_page)
+        w.tabs.setCurrentWidget(w.pdi_recipes)
+        self.app.processEvents()
+        self.assertEqual(w.pdi_recipes.table.item(0, 1).text(), "5")
+        w.tabs.setCurrentWidget(w.pdi_page)
+        w._pdi_active(True)
+        try:
+            self.assertFalse(w.home_page.isEnabled())
+            self.assertFalse(w.pdi_recipes.isEnabled())
+            w.tabs.setCurrentWidget(w.settings_page)
+            self.assertIs(w.tabs.currentWidget(), w.settings_page)
+            self.assertFalse(w.dashboard_page.isEnabled())
+            self.assertTrue(w.run_stop.isVisible())
+        finally:
+            w._pdi_active(False)
+        self.assertTrue(w.dashboard_page.isEnabled())
+        w.tabs.setCurrentWidget(w.home_page)
+        w.gen2_card.click()
+        self.assertIs(w.tabs.currentWidget(), w.operator_page)
+        self.assertNotIn("PDI", visible())
+        self.assertNotIn("Recipes", visible())
+        self.assertIn("Variant Recipes", visible())
+        self.assertIn("Settings", visible())
+        self.assertEqual(len(visible()), w.tabs.count() - 2)
+
     def test_no_outer_scroll_and_laptop_layout(self):
         w = self.window
         minimum = w.minimumSize()
@@ -197,6 +237,8 @@ class GuiTests(unittest.TestCase):
         w.show()
         self.app.processEvents()
         for tab in range(w.tabs.count()):
+            page = w.tabs.widget(tab)
+            w._select_workspace("pdi" if page in (w.pdi_page, w.pdi_recipes) else "eol")
             w.tabs.setCurrentIndex(tab)
             self.app.processEvents()
             self.assertNotIsInstance(w.tabs.widget(tab), QScrollArea)
