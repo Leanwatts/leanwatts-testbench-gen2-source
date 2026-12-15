@@ -36,11 +36,17 @@ class PdiGuiTests(unittest.TestCase):
         self.temp.cleanup()
 
     def names(self):
-        return [self.window.tabs.tabText(i) for i in range(self.window.tabs.count())]
+        tabs = self.window.tabs
+        return [tabs.tabText(i) for i in range(tabs.count()) if tabs.isTabVisible(i)]
 
-    def test_pdi_tab_sits_between_test_and_firmware(self):
+    def test_pdi_and_firmware_are_in_separate_workflows(self):
+        self.window.gen1_card.click()
+        self.assertEqual(self.names(), ["Home", "PDI", "Recipes", "Settings"])
+        self.window.tabs.setCurrentWidget(self.window.home_page)
+        self.window.gen2_card.click()
         names = self.names()
-        self.assertEqual(names[names.index("Test") + 1:names.index("Test") + 3], ["PDI", "Firmware Programming"])
+        self.assertNotIn("PDI", names)
+        self.assertEqual(names[names.index("Test") + 1], "Firmware Programming")
 
     def test_window_opens_without_creating_the_pdi_store(self):
         self.assertIsNone(self.window.pdi_controller._service)

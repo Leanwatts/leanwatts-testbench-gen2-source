@@ -125,7 +125,10 @@ class ProgramControllerTests(unittest.TestCase):
         self.assertNotIn("Sign in", self.window.test_page.status.text())
         self.assertFalse(hasattr(self.window.test_page, "sign_in_requested"))
         self.assertFalse((self.folder / "test_runs").exists())
-        self.assertEqual(self.window.tabs.count(), 9)
+        self.window.gen2_card.click()
+        tabs = self.window.tabs
+        self.assertEqual(sum(tabs.isTabVisible(i) for i in range(tabs.count())), 9)
+        self.assertTrue(tabs.isTabVisible(tabs.indexOf(self.window.test_page)))
 
     def test_connection_failure_exports_zip_and_does_not_create_production_pass(self):
         page = self.login()

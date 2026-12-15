@@ -78,7 +78,10 @@ class FirmwareIntegrationTests(unittest.TestCase):
         self.assertFalse(self.controller.busy)
 
     def test_no_hardware_on_open_and_no_program_without_approved_firmware(self):
-        self.assertEqual(self.window.tabs.count(), 9)
+        self.window.gen2_card.click()
+        tabs = self.window.tabs
+        self.assertEqual(sum(tabs.isTabVisible(i) for i in range(tabs.count())), 9)
+        self.assertTrue(tabs.isTabVisible(tabs.indexOf(self.window.firmware_page)))
         self.controller.start(self.payload())
         self.assertFalse(self.controller.busy)
         self.assertNotIn("Sign in", self.window.firmware_page.status.text())
