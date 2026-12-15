@@ -274,6 +274,16 @@ class PdiController(QObject):
         self.retry_requested.emit()
 
     def dispose(self):
+        if self._closing:
+            return
         self._closing = True
         self.stop()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        # Never create a service just to close it, or close the database
+        # while the last attempt is checkpointing its shutdown result.
+        close = getattr(self._service, "close", None)
+        if callable(close):
+            if self._future is not None and not self._future.done():
+                self._future.add_done_callback(lambda _: close())
+            else:
+                close()

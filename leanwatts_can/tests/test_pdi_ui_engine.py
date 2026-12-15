@@ -19,6 +19,23 @@ from test_pdi_support import Bench
 from test_pdi_ui_page import wait_for
 
 
+class ShutdownTests(unittest.TestCase):
+    def test_close_waits_for_final_checkpoint_and_runs_once(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+
+        service = Mock()
+        controller = PdiController(lambda: service)
+        self.assertIs(controller.service, service)
+        future = Future()
+        controller._future = future
+        controller.dispose()
+        service.close.assert_not_called()
+        future.set_result(None)
+        controller.dispose()
+        service.close.assert_called_once_with()
+
+
 class PdiEngineIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

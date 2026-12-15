@@ -214,6 +214,10 @@ class RefreshTests(Base):
         self.assertEqual(self.page.fetch_work_orders.call_count, 2)
         self.page._wo_shown = False
         self.window.show()
+        self.assertIs(self.window.tabs.currentWidget(), self.window.home_page)
+        self.assertEqual(self.page.fetch_work_orders.call_count, 2)
+        self.window.gen2_card.click()
+        self.assertIs(self.window.tabs.currentWidget(), self.page)
         self.wait_for(lambda: not self.page._wo_refreshing, "first show refresh did not finish")
         self.assertEqual(self.page.fetch_work_orders.call_count, 3)
         self.window.hide()

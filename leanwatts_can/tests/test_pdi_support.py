@@ -77,4 +77,6 @@ class PdiTestCase(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
 
     def bench(self, **kw):
-        return Bench(tempfile.mkdtemp(dir=self.tmpdir.name), **kw)
+        bench = Bench(tempfile.mkdtemp(dir=self.tmpdir.name), **kw)
+        self.addCleanup(bench.svc.close)
+        return bench
