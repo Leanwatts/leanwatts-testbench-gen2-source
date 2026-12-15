@@ -234,6 +234,7 @@ def apply_theme(key: str, app=None) -> str:
         _remap_inline_styles(app, previous, selected)
         _apply_palette(app)
         app.setStyleSheet(STYLESHEET)
+        app.setProperty("leanwattsAppliedTheme", key)
         from . import branding
         if hasattr(branding, "refresh_branding"):
             branding.refresh_branding(app)
@@ -247,7 +248,13 @@ def load_saved_theme(data_dir: Path) -> str:
         key = value.get("theme", "purple")
     except (OSError, ValueError, TypeError, AttributeError):
         key = "purple"
-    return apply_theme(key if isinstance(key, str) and key in THEMES else "purple")
+    key = key if isinstance(key, str) and key in THEMES else "purple"
+    app = QApplication.instance()
+    # Reopening a station in the same application should not restyle every widget.
+    if (app is not None and key == CURRENT_THEME and app.property("leanwattsAppliedTheme") == key
+            and app.styleSheet() == STYLESHEET):
+        return key
+    return apply_theme(key)
 
 
 def save_theme(data_dir: Path, key: str) -> None:

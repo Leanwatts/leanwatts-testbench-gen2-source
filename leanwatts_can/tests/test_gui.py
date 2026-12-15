@@ -41,6 +41,46 @@ class FastDemoEngine(AutomationEngine):
         return super().tick(now=self._now + .25)
 
 
+class StationLockTests(unittest.TestCase):
+    def test_partial_lock_released_before_retry(self):
+        from leanwatts_can.gui import _station_locks, QMessageBox
+        from PySide6.QtCore import QLockFile
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            existing = QLockFile(str(root / ".station-running.lock"))
+            self.assertTrue(existing.tryLock(0))
+
+            def retry(*args):
+                probe = QLockFile(str(root / ".app-running.lock"))
+                self.assertTrue(probe.tryLock(0))
+                probe.unlock()
+                self.assertTrue(existing.isLocked())
+                existing.unlock()
+                return QMessageBox.StandardButton.Retry
+
+            with patch.object(QMessageBox, "warning", side_effect=retry) as warning:
+                held = _station_locks(root, root)
+            warning.assert_called_once()
+            self.assertEqual(len(held), 2)
+            for lock in reversed(held):
+                lock.unlock()
+
+    def test_cancel_never_steals_an_active_lock(self):
+        from leanwatts_can.gui import _station_locks, QMessageBox
+        from PySide6.QtCore import QLockFile
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            existing = QLockFile(str(root / ".app-running.lock"))
+            self.assertTrue(existing.tryLock(0))
+            with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+                self.assertEqual(_station_locks(root, root), [])
+            self.assertTrue(existing.isLocked())
+            self.assertTrue((root / ".app-running.lock").exists())
+            existing.unlock()
+
+
 class GuiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -188,6 +228,46 @@ class GuiTests(unittest.TestCase):
         titles = [self.window.settings_page.tabText(i) for i in range(self.window.settings_page.count())]
         self.assertNotIn("Operator accounts", titles)
 
+    def test_home_separates_pdi_recipes_from_calibration(self):
+        w = self.window
+        w.show()
+        self.app.processEvents()
+
+        def visible():
+            return [w.tabs.tabText(i) for i in range(w.tabs.count()) if w.tabs.isTabVisible(i)]
+
+        self.assertEqual(visible(), ["Home", "Settings"])
+        w.tabs.setCurrentWidget(w.settings_page)
+        w.tabs.setCurrentWidget(w.home_page)
+        w.gen1_card.click()
+        self.assertIs(w.tabs.currentWidget(), w.pdi_page)
+        self.assertEqual(visible(), ["Home", "PDI", "Recipes", "Settings"])
+        w._scan_shortcut()
+        self.assertIs(w.tabs.currentWidget(), w.pdi_page)
+        w.tabs.setCurrentWidget(w.pdi_recipes)
+        self.app.processEvents()
+        self.assertEqual(w.pdi_recipes.table.item(0, 1).text(), "5")
+        w.tabs.setCurrentWidget(w.pdi_page)
+        w._pdi_active(True)
+        try:
+            self.assertFalse(w.home_page.isEnabled())
+            self.assertFalse(w.pdi_recipes.isEnabled())
+            w.tabs.setCurrentWidget(w.settings_page)
+            self.assertIs(w.tabs.currentWidget(), w.settings_page)
+            self.assertFalse(w.dashboard_page.isEnabled())
+            self.assertTrue(w.run_stop.isVisible())
+        finally:
+            w._pdi_active(False)
+        self.assertTrue(w.dashboard_page.isEnabled())
+        w.tabs.setCurrentWidget(w.home_page)
+        w.gen2_card.click()
+        self.assertIs(w.tabs.currentWidget(), w.operator_page)
+        self.assertNotIn("PDI", visible())
+        self.assertNotIn("Recipes", visible())
+        self.assertIn("Variant Recipes", visible())
+        self.assertIn("Settings", visible())
+        self.assertEqual(len(visible()), w.tabs.count() - 2)
+
     def test_no_outer_scroll_and_laptop_layout(self):
         w = self.window
         minimum = w.minimumSize()
@@ -197,6 +277,8 @@ class GuiTests(unittest.TestCase):
         w.show()
         self.app.processEvents()
         for tab in range(w.tabs.count()):
+            page = w.tabs.widget(tab)
+            w._select_workspace("pdi" if page in (w.pdi_page, w.pdi_recipes) else "eol")
             w.tabs.setCurrentIndex(tab)
             self.app.processEvents()
             self.assertNotIsInstance(w.tabs.widget(tab), QScrollArea)

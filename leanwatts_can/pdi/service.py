@@ -321,6 +321,10 @@ class PdiService:
             self._ports = (load_port, eic_port)
         return chk
 
+    def close(self):
+        """Release the station database after the final worker has finished."""
+        self.store.close()
+
     # ---- recipe
     def recipe(self) -> Recipe:
         row = self.store.db.execute("SELECT value FROM meta WHERE key='recipe'").fetchone()

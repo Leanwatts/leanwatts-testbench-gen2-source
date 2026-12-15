@@ -367,7 +367,10 @@ class PdiCycle:
         self.check(self.load.limits_ok(), "Insufficient configured load limits")
         self.eic_read()  # analyzer must answer before any load command
         o.touched = True
+        self.guard()
+        self.log("Taking remote control of Maynuo and verifying CV 53 V with input OFF")
         self.load.remote_enable()
+        self.guard()
         self.load.configure("CV", 53)
         pre = self.measure("CV setup")
         self.check(not pre["on"] and abs(pre["i"]) < 0.05 and pre["mode"] == "CV" and abs(pre["cv"] - 53) < 0.005
@@ -406,6 +409,8 @@ class PdiCycle:
         self.sleep(0.35)
         chk = self.measure("Transition OFF check")
         self.check(not chk["on"] and abs(chk["i"]) < 0.05, "Transition OFF unverified")
+        self.guard()
+        self.log(f"Verifying Maynuo CC {self.taper[0]:g} A with input OFF")
         self.load.configure("CC", self.taper[0])
         pre = self.measure("CC setup")
         self.check(not pre["on"] and abs(pre["i"]) < 0.05 and pre["mode"] == "CC" and abs(pre["cc"] - self.taper[0]) < 0.005,

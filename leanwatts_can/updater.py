@@ -10,7 +10,9 @@ import shutil
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlsplit
+import socket
+import ssl
+from urllib.parse import quote, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -59,6 +61,10 @@ def _github_api_url(url):
     return parsed.scheme == "https" and parsed.hostname == "api.github.com" and parsed.port in (None, 443)
 
 
+class UpdateUnavailable(RuntimeError):
+    """A transport or availability error, never an integrity failure."""
+
+
 def _open(url, *, token=None, accept="application/json, application/octet-stream"):
     url = https_url(url)
     headers = {"User-Agent": "Leanwatts-Testbench-Gen2-Updater/" + CURRENT_VERSION, "Accept": accept}
@@ -73,9 +79,22 @@ def _open(url, *, token=None, accept="application/json, application/octet-stream
         # Do not copy request headers, response bodies or signed URLs into logs.
         if token is not None and exc.code in (401, 403, 404):
             raise RuntimeError("GitHub could not access the published update. Sign in again, or ask your administrator to check release access.") from None
+        if exc.code in (408, 429, 500, 502, 503, 504) or (
+                exc.code == 403 and exc.headers and exc.headers.get("X-RateLimit-Remaining") == "0"):
+            raise UpdateUnavailable(f"Update request to {urlsplit(url).hostname} returned HTTP {exc.code}.") from None
         raise RuntimeError(f"Update server returned HTTP {exc.code}.") from None
-    except URLError:
-        raise RuntimeError("Could not reach the update server over HTTPS. Check this laptop's network connection.") from None
+    except (URLError, TimeoutError, ConnectionError, ssl.SSLError) as exc:
+        reason = getattr(exc, "reason", exc)
+        host = urlsplit(url).hostname
+        if isinstance(exc, ssl.SSLError) or isinstance(reason, ssl.SSLError):
+            raise RuntimeError(f"HTTPS verification failed for {host}. Check the system clock and trusted certificates.") from None
+        if isinstance(reason, socket.gaierror):
+            detail = "DNS lookup failed"
+        elif isinstance(reason, TimeoutError):
+            detail = "Connection timed out"
+        else:
+            detail = "HTTPS connection failed"
+        raise UpdateUnavailable(f"{detail} for {host}. Check the network or proxy.") from None
     https_url(response.geturl())
     return response
 
@@ -196,10 +215,29 @@ def check_github(data_dir, current_version=CURRENT_VERSION, *, channel=None, aut
     return result
 
 
+def _public_asset(repository, name):
+    return f"https://github.com/{repository}/releases/latest/download/" + quote(_asset_name(name), safe="")
+
+
 def check_configured(data_dir, current_version=CURRENT_VERSION):
     config = github_auth.channel_config()
-    return check_github(data_dir, current_version, channel=config,
-                        auth_token=None if config.get("visibility") == "public" else github_auth.access_token(data_dir))
+    if config.get("visibility") != "public":
+        return check_github(data_dir, current_version, channel=config, auth_token=github_auth.access_token(data_dir))
+    try:
+        return check_github(data_dir, current_version, channel=config)
+    except UpdateUnavailable as first:
+        # Public stations can reach github.com even when the API is unavailable.
+        repository = _repository(config["owner"], config["repository"])
+        link = _public_asset(repository, config.get("manifest_asset", "update-manifest.json"))
+        try:
+            manifest = _read_json(link, token=None, binary=True)
+        except RuntimeError as second:
+            raise RuntimeError(f"{first} Direct release check also failed. {second}") from None
+        result = _release(manifest, current_version, needs_url=False)
+        installer = result["installer"]
+        installer["url"] = _public_asset(repository, installer["asset_name"])
+        result.update(source="github_public", repository=repository)
+        return result
 
 
 def download_update(release, destination_dir, *, token=None):
@@ -259,9 +297,19 @@ def download_configured(data_dir, release):
             raise ValueError("The release channel changed. Check for updates again.")
         # Never attach a new credential to a URL from another publisher/channel.
         asset_url = release["installer"]["url"]
+        direct = _public_asset(repository, release["installer"]["asset_name"]) if public else None
+        if public and asset_url == direct:
+            return download_update(release, Path(data_dir) / "updates", token=None)
         if not re.fullmatch(re.escape("https://api.github.com/repos/" + repository + "/releases/assets/") + r"[1-9][0-9]*", asset_url):
             raise ValueError("The release asset does not belong to this update channel.")
-        token = None if public else github_auth.access_token(data_dir)
+        if public:
+            try:
+                return download_update(release, Path(data_dir) / "updates", token=None)
+            except UpdateUnavailable:
+                # Retain the exact size and SHA-256 selected by Check for updates.
+                alternate = dict(release, installer=dict(release["installer"], url=direct))
+                return download_update(alternate, Path(data_dir) / "updates", token=None)
+        token = github_auth.access_token(data_dir)
     elif release.get("source") == "github_private":
         config = load_config(data_dir)
         if _repository(config.get("owner"), config.get("repository")) != release.get("repository"):

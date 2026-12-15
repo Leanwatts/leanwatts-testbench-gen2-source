@@ -52,6 +52,7 @@ class SessionTests(PdiTestCase):
         s = b.session()
         r = b.run(s)
         b2 = PdiService(b.tmp, load_factory=b._load, eic_factory=b._eic, clock=b.clock.now, sleep=b.clock.sleep)
+        self.addCleanup(b2.close)
         s2 = b2.resume_session(s.id)
         self.assertEqual(s2.rows()[0]["result"], r.result)
         self.assertEqual(b2.interrupted_attempts(), [])
@@ -90,6 +91,7 @@ class AttemptTests(PdiTestCase):
         # the process "dies": a new service on the same folder finds the open attempt
         n_loads = len(b.loads)
         b2 = PdiService(b.tmp, load_factory=b._load, eic_factory=b._eic, clock=b.clock.now, sleep=b.clock.sleep)
+        self.addCleanup(b2.close)
         got = b2.interrupted_attempts()
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["result"], "REVIEW")
@@ -164,6 +166,7 @@ class AttemptTests(PdiTestCase):
         self.assertEqual(b.svc.recipe().low, 56.8)
         b.svc.save_recipe({"count": 7})
         b2 = PdiService(b.tmp, load_factory=b._load, eic_factory=b._eic)
+        self.addCleanup(b2.close)
         self.assertEqual(b2.recipe().count, 7)
         self.assertEqual(b2.recipe().low, 56.8)
 

@@ -318,6 +318,7 @@ class OperatorPageTests(unittest.TestCase):
         # The window shell now hosts SessionPage as its operator page; its supported
         # minimum is the shell's minimum size (1040 x 680), not 1024 x 650.
         window = CalibrationWindow(Path(self.directory.name) / "layout")
+        window.gen2_card.click()
         window.operator_page.timer.stop()
         try:
             minimum = window.minimumSize()

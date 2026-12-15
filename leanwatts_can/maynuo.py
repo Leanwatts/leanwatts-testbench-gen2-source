@@ -393,19 +393,39 @@ class MaynuoLoad:
     def _matches(actual: float | None, requested: float) -> bool:
         return actual is not None and math.isclose(actual, requested, rel_tol=2e-6, abs_tol=1e-6)
 
-    def configure(self, mode: str, setpoint: float) -> bool:
+    def configure(self, mode: str, setpoint: float, *, pdi: bool = False) -> bool:
         with self._lock:
             self._require_commission()
             value = self._setpoint(mode, setpoint)
             before = self.read()
             if before.input_on or not before.remote:
                 raise MaynuoError("Load must confirm remote control and input OFF before changing mode.")
+            if pdi:
+                self._limits(before)
+                if before.faults or abs(before.current) >= 0.05:
+                    raise MaynuoError("Load is not idle or has protection faults before setup.")
             self._write(0x0A01 if mode == "CC" else 0x0A03, struct.pack(">f", value))
             self._command(1 if mode == "CC" else 2)
-            after = self.read()
-            if after.mode != mode or not self._matches(after.setpoint, value) or after.input_on or not after.remote:
-                raise MaynuoError("Load mode/setpoint/input-state readback did not match; input was not enabled.")
-            return True
+            expected = next(code for code, name in self._modes.items() if name == mode)
+            for attempt in range(2):
+                after = self.read()
+                if pdi:
+                    self._limits(after)
+                idle = not after.input_on and after.remote
+                if pdi:
+                    idle = idle and not after.faults and abs(after.current) < 0.05
+                if idle and after.mode == mode and self._matches(after.setpoint, value):
+                    return True
+                # Only a stale, known mode or setpoint can settle. Never replay writes.
+                if pdi and attempt == 0 and idle and after.mode in ("CC", "CV"):
+                    time.sleep(0.15)
+                    continue
+                raise MaynuoError(
+                    f"Load readback mismatch. Expected {mode} 0x{expected:04X} at {value:g}, "
+                    f"remote ON, input OFF. Got {after.mode} 0x{after.mode_code:04X}, "
+                    f"setpoint={after.setpoint}, remote={after.remote}, input={after.input_on}, "
+                    f"current={after.current:g} A, faults={after.faults}. No ON command sent."
+                )
 
     def set_input(self, enabled: bool) -> bool:
         with self._lock:

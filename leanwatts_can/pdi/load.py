@@ -67,7 +67,7 @@ class MaynuoPdiLoad:
             raise LoadError(str(exc)) from exc
 
     def _sample(self, r) -> LoadSample:
-        mode = {self._cc & 255: "CC", self._cv & 255: "CV"}.get(r.mode_code & 255, "UNKNOWN")
+        mode = r.mode  # Use the driver's commissioned 16-bit mapping for every sample.
         return LoadSample(r.acquired_at, r.voltage, r.current, r.input_on, mode,
                           r.setpoint if mode == "CC" else 0.0, r.setpoint if mode == "CV" else 0.0,
                           tuple(r.faults), bool(r.unregulated), bool(r.remote))
@@ -89,7 +89,7 @@ class MaynuoPdiLoad:
         self._wrap(self._m.enable_remote)
 
     def configure(self, mode, setpoint):
-        self._wrap(self._m.configure, mode, setpoint)
+        self._wrap(lambda: self._m.configure(mode, setpoint, pdi=True))
 
     def set_input(self, on: bool):
         self._wrap(self._m.set_input, on)
