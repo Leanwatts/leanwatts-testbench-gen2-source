@@ -66,6 +66,10 @@ class OutboxService(QObject):
         if summary["sent"] or summary["failed"] or summary["dead"]:
             self.changed.emit()
 
+    def _send(self, client, item, body, html):
+        """One network call for one queued item. Subclasses send other kinds of results."""
+        return client.post_report(dict(body, report_html=html), client_report_id=item.client_report_id)
+
     def tick(self, now):
         """Send each due item in order. Network and server errors back off and stop this tick;
         an auth error pauses the queue; a definitive refusal dead-letters that one item."""
@@ -96,7 +100,7 @@ class OutboxService(QObject):
                 summary["failed"] += 1
                 continue
             try:
-                result = client.post_report(dict(body, report_html=html), client_report_id=item.client_report_id)
+                result = self._send(client, item, body, html)
             except DashboardError as exc:
                 if exc.kind == "auth":
                     self.outbox.note_error(item, exc.message)
@@ -119,3 +123,10 @@ class OutboxService(QObject):
             self.outbox.mark_sent(item, result, now)
             summary["sent"] += 1
         return summary
+
+
+class PdiOutboxService(OutboxService):
+    """The same queue behaviour (backoff, auth pause, dead letters) for PDI results; separate folder, separate endpoint."""
+
+    def _send(self, client, item, body, html):
+        return client.post_pdi_result(body, client_result_id=item.client_report_id)

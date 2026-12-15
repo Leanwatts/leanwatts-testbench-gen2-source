@@ -30,7 +30,9 @@ from .dashboard_client import DashboardError
 from .dashboard_settings import DashboardSettings
 from .dashboard_settings_page import DashboardSettingsPage
 from .outbox import Outbox
-from .outbox_service import OutboxService
+from .outbox_service import OutboxService, PdiOutboxService
+from .pdi_controller import PdiController
+from .pdi_page import PdiPage
 from .appearance_settings import AppearanceSettings
 from .about_page import AboutPage
 from .branding import app_icon, logo_label, footer_widget
@@ -53,8 +55,12 @@ class CalibrationWindow(QMainWindow):
         self.outbox = Outbox(self.data_dir / "outbox")
         self.outbox_service = OutboxService(self.outbox, self.dashboard_settings.client,
                                             busy_check=self._update_busy)
+        self.pdi_outbox = Outbox(self.data_dir / "outbox_pdi")
+        self.pdi_outbox_service = PdiOutboxService(self.pdi_outbox, self.dashboard_settings.client,
+                                                   busy_check=self._update_busy)
         self._build()
         self.outbox_service.start()
+        self.pdi_outbox_service.start()
         self.recipes.load()
         self.history_page.refresh()
         QShortcut(QKeySequence("F5"), self, activated=self._start_shortcut)
@@ -92,6 +98,12 @@ class CalibrationWindow(QMainWindow):
         self.operator_page = SessionPage(self.data_dir, self.legacy_page, self.session_store)
         self.test_page = TestProgramPage(self.data_dir / "test_programs")
         self.firmware_page = FirmwareProgrammingPage()
+        self.pdi_controller = PdiController(self._make_pdi_service, outbox=self.pdi_outbox,
+            station_name=lambda: self.dashboard_settings.settings()["station_name"],
+            guard=lambda: self._workspace_busy_reason("pdi"), parent=self)
+        self.pdi_page = PdiPage(self.pdi_controller, self.dashboard_settings.client,
+                                lambda: self.accounts_page.accounts)
+        self.pdi_page.fetch_worklist = self.fetch_worklist
         self.history_page = SessionHistoryPage(self.data_dir, self.session_store, outbox=self.outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"])
         self.accounts_page = AccountSettings(self.data_dir)
@@ -99,7 +111,7 @@ class CalibrationWindow(QMainWindow):
             current_version=VERSION, can_configure=self._authorize_update_config)
         # The API key is issued by an administrator every 90 days under a separate manual
         # process, so saving, testing or removing it needs no second administrator login.
-        self.dashboard_page = DashboardSettingsPage(self.dashboard_settings, on_saved=self.outbox_service.resume)
+        self.dashboard_page = DashboardSettingsPage(self.dashboard_settings, on_saved=self._dashboard_saved)
         self.outbox_service.changed.connect(self.history_page.refresh_status)
         self.settings_page = QTabWidget()
         self.settings_page.addTab(self.accounts_page, "Operator accounts")
@@ -112,6 +124,7 @@ class CalibrationWindow(QMainWindow):
         self.about_page.updates_requested.connect(lambda: self.settings_page.setCurrentWidget(self.update_page))
         for name, page in (("Auto Calibration Session", self.operator_page),
                           ("Test", self.test_page),
+                          ("PDI", self.pdi_page),
                           ("Firmware Programming", self.firmware_page),
                           ("Variant Recipes", self.recipes), ("History && Reports", self.history_page),
                           ("Load Setup", self.load_setup), ("Manual Calibration", self.legacy_page),
@@ -130,8 +143,11 @@ class CalibrationWindow(QMainWindow):
         self.test_controller.active_changed.connect(self._test_active)
         self.firmware_controller = FirmwareController(self, self.firmware_page)
         self.firmware_controller.active_changed.connect(self._firmware_active)
+        self.pdi_controller.active_changed.connect(self._pdi_active)
+        self.pdi_outbox_service.changed.connect(self.pdi_page.refresh_session)
         self.operator_page.start_guard = lambda: ("Wait for firmware programming to finish." if self.firmware_controller.busy else
-            "Wait for the test program to finish." if self.test_controller.busy else "")
+            "Wait for the test program to finish." if self.test_controller.busy else
+            "Wait for the PDI test to finish." if self.pdi_controller.busy else "")
         self.operator_page.run_active_changed.connect(self._operator_active)
         self.operator_page.report_saved.connect(self.history_page.refresh)
         self.operator_page.connections_requested.connect(lambda: self.tabs.setCurrentWidget(self.load_setup))
@@ -146,6 +162,18 @@ class CalibrationWindow(QMainWindow):
     def _tab_changed(self, index):
         if self.tabs.widget(index) is self.history_page:
             self.history_page.refresh()
+
+    def _dashboard_saved(self):
+        self.outbox_service.resume()
+        self.pdi_outbox_service.resume()
+
+    def _make_pdi_service(self):
+        """Built on first use of the PDI tab. Instruments open only when a check or a test is started."""
+        from .pdi.eic import EicAnalyzer
+        from .pdi.load import MaynuoPdiLoad
+        from .pdi.service import PdiService
+        return PdiService(self.data_dir / "pdi", load_factory=MaynuoPdiLoad.for_port,
+                          eic_factory=EicAnalyzer, tool_version=VERSION)
 
     def fetch_worklist(self, wo_ref):
         """Download one work order's serial list. Called only on an explicit operator request, never on the instrument thread.
@@ -172,6 +200,7 @@ class CalibrationWindow(QMainWindow):
     def _update_busy(self):
         return bool(self.operator_page.busy or (getattr(self, "test_controller", None) and self.test_controller.busy) or self.session_store.is_open() or self.load_setup.busy
                     or (getattr(self, "firmware_controller", None) and self.firmware_controller.busy)
+                    or (getattr(self, "pdi_controller", None) and self.pdi_controller.busy)
                     or self.legacy_page.device_open or self.legacy_page._live_future is not None)
 
     def _authorize_update_config(self):
@@ -184,20 +213,26 @@ class CalibrationWindow(QMainWindow):
 
     def _operator_active(self, active):
         firmware_busy = bool(getattr(self, "firmware_controller", None) and self.firmware_controller.busy)
-        active = active or self.test_controller.busy or firmware_busy
+        pdi_busy = bool(getattr(self, "pdi_controller", None) and self.pdi_controller.busy)
+        active = active or self.test_controller.busy or firmware_busy or pdi_busy
         for page in (self.recipes, self.load_setup, self.legacy_page, self.settings_page):
             self.tabs.setTabEnabled(self.tabs.indexOf(page), not active)
         self.recipes.set_busy(active)
         self.mode_badge.setText("RUNNING" if active else
             "SIMULATION" if self.legacy_page.live_mode == "simulation" else "LIVE BENCH")
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.test_page), not self.operator_page.busy and not firmware_busy)
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.firmware_page), not self.operator_page.busy and not self.test_controller.busy)
-        self.tabs.setTabEnabled(self.tabs.indexOf(self.operator_page), not self.test_controller.busy and not firmware_busy)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.test_page), not self.operator_page.busy and not firmware_busy and not pdi_busy)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.firmware_page), not self.operator_page.busy and not self.test_controller.busy and not pdi_busy)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.operator_page), not self.test_controller.busy and not firmware_busy and not pdi_busy)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.pdi_page),
+                                not self.operator_page.busy and not self.test_controller.busy and not firmware_busy)
 
     def _test_active(self, active):
         self._operator_active(active)
 
     def _firmware_active(self, active):
+        self._operator_active(active)
+
+    def _pdi_active(self, active):
         self._operator_active(active)
 
     def _mode_changed(self, mode):
@@ -212,6 +247,10 @@ class CalibrationWindow(QMainWindow):
             return "Wait for the test program to finish."
         if owner != "firmware" and getattr(self, "firmware_controller", None) and self.firmware_controller.busy:
             return "Wait for firmware programming to finish."
+        if owner != "pdi" and getattr(self, "pdi_controller", None) and self.pdi_controller.busy:
+            return "Wait for the PDI test to finish."
+        if owner == "pdi" and self.legacy_page.device_open:
+            return "Close the CAN device on Manual Calibration before the PDI test."
         if self.load_setup.busy:
             return "Wait for the load connection operation to finish."
         page = self.legacy_page
@@ -226,6 +265,8 @@ class CalibrationWindow(QMainWindow):
     def _operator_live_reason(self, process, *, record=None):
         if getattr(self, "firmware_controller", None) and self.firmware_controller.busy:
             return "Wait for firmware programming to finish."
+        if getattr(self, "pdi_controller", None) and self.pdi_controller.busy:
+            return "Wait for the PDI test to finish."
         page = self.legacy_page
         if page.live_mode != "manual":
             return "Select Live manual control on Manual Calibration to run the charger."
@@ -311,11 +352,13 @@ class CalibrationWindow(QMainWindow):
             self.firmware_controller.stop()
         elif self.test_controller.busy:
             self.test_controller.stop()
+        elif self.pdi_controller.busy:
+            self.pdi_controller.stop()
         else:
             self.operator_page.stop()
 
     def _finish_pending_close(self):
-        if not self.operator_page.busy and not self.test_controller.busy and not self.firmware_controller.busy:
+        if not (self.operator_page.busy or self.test_controller.busy or self.firmware_controller.busy or self.pdi_controller.busy):
             self._close_timer.stop()
             self.close()
 
@@ -323,15 +366,18 @@ class CalibrationWindow(QMainWindow):
         if self._closing:
             event.accept()
             return
-        if self.operator_page.busy or self.test_controller.busy or self.firmware_controller.busy:
+        if self.operator_page.busy or self.test_controller.busy or self.firmware_controller.busy or self.pdi_controller.busy:
             self.operator_page.stop()
             self.test_controller.stop()
             self.firmware_controller.stop()
+            self.pdi_controller.stop()
             self._close_timer.start()
             event.ignore()
             return
         self._closing = True
         self.outbox_service.stop()
+        self.pdi_outbox_service.stop()
+        self.pdi_page.dispose()
         self.dashboard_page.dispose()
         self.operator_page.dispose()
         self.test_controller.dispose()

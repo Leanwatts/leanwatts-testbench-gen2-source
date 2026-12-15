@@ -41,7 +41,20 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
-WHAT IS NEW (since 1.1.11)
+WHAT IS NEW IN 1.2.0 (AKASA PDI)
+- New PDI tab: the AKASA 57 V / 25 A pre-dispatch inspection (no CAN). Pair the Maynuo load and
+  the EIC analyzer on the tab, scan the AKASA serial (and the Leanwatts serial in work-order mode),
+  press Start, switch the charger on only when asked. The test runs OCV, 53 V, 55 V, taper and
+  cutoff and grades PASS, FAIL or REVIEW with the reasons. Results are kept on this PC and can be
+  exported as the AKASA Excel report, CSV or a JSON backup. Efficiency is shown as unverified
+  until the analyzer's power-factor sign is checked on the bench.
+- Work-order PDI results are sent to the Ops dashboard (Testing/QA) when it is configured;
+  without a network they wait and are sent later.
+- Operator sign-in for PDI now matches Ops: LW employee number and password, or Google in the
+  browser. Without a network it falls back to the local operator accounts (marked offline).
+  Calibration sessions still use the local operator accounts.
+
+ALSO NEW (since 1.1.11)
 - Per-serial EoL report: press Generate report for a charger in History & Reports.
   One report per work-order serial; nothing is produced or sent automatically.
   Reports are queued locally and sent to the ops dashboard when it is configured
