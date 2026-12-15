@@ -106,6 +106,74 @@ class MaynuoTests(unittest.TestCase):
     def writes(self):
         return [r for r in self.serial.requests if r[1] in (5, 16)]
 
+    def pdi_remote(self):
+        from leanwatts_can.pdi.load import MaynuoPdiLoad
+
+        s = self.serial
+        s.model, s.firmware = 140, 42
+        s.voltage = 0.0
+        s.mode = s.cc_code = 0x3B01
+        s.cv_code = 0x3B02
+        adapter = MaynuoPdiLoad(self.load)
+        adapter.identify()
+        self.assertEqual(self.writes(), [])
+        adapter.remote_enable()
+        return adapter
+
+    def test_pdi_setup_from_previous_cc_and_return_to_taper(self):
+        adapter = self.pdi_remote()
+        adapter.configure("CV", 53)
+        cv = adapter.read()
+        self.assertEqual((cv.mode, cv.cv_set, cv.input_on, cv.remote), ("CV", 53, False, True))
+        adapter.configure("CC", 1.5)
+        cc = adapter.read()
+        self.assertEqual((cc.mode, cc.cc_set, cc.input_on, cc.remote), ("CC", 1.5, False, True))
+        self.assertEqual([r[7:9] for r in self.writes() if r[2:4] == b"\x0a\x00"],
+                         [b"\x00\x02", b"\x00\x01"])
+        self.assertEqual(adapter.shutdown(), {"off": True, "local": True})
+
+    def test_pdi_one_stale_mode_rechecks_without_rewriting(self):
+        adapter = self.pdi_remote()
+        original = self.load.read
+
+        def delayed_read():
+            from dataclasses import replace
+            sample = original()
+            if sample.mode == "CV" and read.call_count == 2:
+                return replace(sample, mode="CC", mode_code=0x3B01, setpoint=1.0)
+            return sample
+
+        with patch.object(self.load, "read", side_effect=delayed_read) as read:
+            adapter.configure("CV", 53)
+            self.assertEqual(read.call_count, 3)
+        self.assertEqual(len(self.writes()), 3)  # remote, voltage, mode
+        self.assertFalse(self.serial.input_on)
+
+    def test_pdi_rejects_wrong_high_byte_immediately(self):
+        from leanwatts_can.pdi.load import LoadError
+
+        adapter = self.pdi_remote()
+        self.serial.cv_code = 0xAB02
+        with patch.object(self.load, "read", wraps=self.load.read) as read:
+            with self.assertRaisesRegex(LoadError, "CV 0x3B02.*UNKNOWN 0xAB02"):
+                adapter.configure("CV", 53)
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(adapter.read().mode, "UNKNOWN")
+        self.assertFalse(self.serial.input_on)
+
+    def test_pdi_stuck_setpoint_never_enables_input(self):
+        from leanwatts_can.pdi.load import LoadError
+
+        adapter = self.pdi_remote()
+        self.serial.mode = self.serial.cv_code
+        self.serial.ignore_write = True
+        with patch.object(self.load, "read", wraps=self.load.read) as read:
+            with self.assertRaisesRegex(LoadError, "at 53.*setpoint=48"):
+                adapter.configure("CV", 53)
+            self.assertEqual(read.call_count, 3)
+        self.assertEqual(len(self.writes()), 3)
+        self.assertFalse(self.serial.input_on)
+
     def test_published_request_vectors(self):
         # Verbatim byte vectors from 2009 manual, independently checked 2021.
         self.assertEqual(frame(bytes.fromhex("01 01 05 10 00 01")).hex(), "010105100001fcc3")
