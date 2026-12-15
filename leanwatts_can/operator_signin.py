@@ -1,5 +1,5 @@
 """Person sign-in for the PDI tab: Ops sign-in (employee number + password, or Google in the browser),
-with the station's own operator accounts as the offline fallback.
+with no local accounts: the only identity is the one Ops gives.
 
 The dashboard is asked through the bench API key; the person is only recorded, never given a key.
 Network calls run off the GUI thread. Nothing here opens an instrument.
@@ -33,7 +33,6 @@ def operator_label(operator):
 @dataclass
 class SignIn:
     operator: Operator
-    offline: bool = False
 
 
 class _Job(QRunnable):
@@ -58,20 +57,8 @@ def threadpool_submit(work, deliver):
     QThreadPool.globalInstance().start(_Job(work, deliver))
 
 
-class OfflineStationAccounts:
-    """Offline identity when Ops cannot be reached. Since 1.1.17 the station has no operator accounts,
-    so no password can be checked here: the typed employee number is recorded as given and the result
-    is marked offline (method "local") so nobody mistakes it for a verified sign-in."""
-
-    def authenticate(self, employee_id, password):
-        number = (employee_id or "").strip().upper()
-        if not number:
-            raise ValueError("Enter your employee number.")
-        return {"id": number, "name": f"{number} (offline, not verified)"}
-
-
-def sign_in_with_password(client_provider, local_accounts, employee_id, password):
-    """Ops first; the local operator accounts only when Ops cannot be reached or is not configured.
+def sign_in_with_password(client_provider, employee_id, password):
+    """Employee number and password are checked by Ops and nowhere else. If Ops cannot be reached, nobody signs in.
     Returns SignIn. Raises ValueError (message for the operator) when the person is refused."""
     employee_id = (employee_id or "").strip()
     if not employee_id or not password:
@@ -84,28 +71,22 @@ def sign_in_with_password(client_provider, local_accounts, employee_id, password
             raise DashboardError("server", None, "The dashboard answered without a person.")
         return SignIn(Operator(str(person["name"]).strip(), str(person.get("employee_id") or employee_id), "password"))
     except DashboardError as exc:
-        if exc.kind not in ("network", "server"):
-            raise ValueError(exc.message) from None
-        reason = exc.message
+        if exc.kind in ("network", "server"):
+            raise ValueError("Ops could not be reached, so nobody can sign in right now. "
+                             "Check the network and try again.") from None
+        raise ValueError(exc.message) from None
     except ValueError:
-        reason = "The dashboard is not set up on this station."
-    # Offline: identified by this station's own accounts, and recorded as such.
-    try:
-        account = local_accounts.authenticate(employee_id, password)
-    except ValueError as exc:
-        raise ValueError(f"{reason} {exc}") from None
-    return SignIn(Operator(str(account.get("name") or account["id"]), str(account["id"]), "local"), offline=True)
+        raise ValueError("The dashboard is not set up on this station (Settings > Dashboard).") from None
 
 
 class OperatorSignInDialog(QDialog):
     """Employee number + password, or Sign in with Google (browser approve). Result in .sign_in after accept()."""
     _delivered = Signal(int, object, object)  # token, result, error
 
-    def __init__(self, client_provider, local_accounts, parent=None, *, open_url=None, submit=None,
+    def __init__(self, client_provider, parent=None, *, open_url=None, submit=None,
                  clock=time.time, poll_ms=POLL_MS):
         super().__init__(parent)
         self._client_provider = client_provider
-        self._local = local_accounts
         self._open_url = open_url or (lambda url: QDesktopServices.openUrl(QUrl(url)))
         self._submit = submit or threadpool_submit
         self._clock = clock
@@ -203,7 +184,7 @@ class OperatorSignInDialog(QDialog):
         token = self._token
         self._set_busy(True)
         self.password.clear()
-        self._submit(lambda: sign_in_with_password(self._client_provider, self._local, employee, password),
+        self._submit(lambda: sign_in_with_password(self._client_provider, employee, password),
                      lambda result, error: self._delivered.emit(token, result, error))
 
     # ---- google
@@ -326,13 +307,12 @@ class OperatorSignInDialog(QDialog):
 
 
 class SignedInBar(QWidget):
-    """One line: who is signed in (with an offline mark), and Sign in / Sign out."""
+    """One line: who is signed in, and Sign in / Sign out."""
     changed = Signal()
 
-    def __init__(self, client_provider, local_accounts_provider, parent=None):
+    def __init__(self, client_provider, parent=None):
         super().__init__(parent)
         self._client_provider = client_provider
-        self._local_accounts_provider = local_accounts_provider
         self.sign_in = None
         self.locked = False
         row = QHBoxLayout(self)
@@ -341,10 +321,6 @@ class SignedInBar(QWidget):
         self.label = QLabel("Not signed in")
         self.label.setObjectName("Caption")
         row.addWidget(self.label)
-        self.offline_pill = theme.pill("OFFLINE", theme.WARNING, 12)
-        self.offline_pill.setToolTip("Ops could not be reached: your employee number is recorded but could not be verified.")
-        self.offline_pill.hide()
-        row.addWidget(self.offline_pill)
         row.addStretch(1)
         self.button = QPushButton("Sign in")
         self.button.clicked.connect(self._pressed)
@@ -361,7 +337,6 @@ class SignedInBar(QWidget):
     def set_sign_in(self, sign_in):
         self.sign_in = sign_in
         self.label.setText("Signed in as " + operator_label(sign_in.operator) if sign_in else "Not signed in")
-        self.offline_pill.setVisible(bool(sign_in and sign_in.offline))
         self.button.setText("Sign out" if sign_in else "Sign in")
         self.changed.emit()
 
@@ -373,7 +348,7 @@ class SignedInBar(QWidget):
 
     def ask(self):
         """Open the dialog; returns True when someone signed in."""
-        dialog = OperatorSignInDialog(self._client_provider, self._local_accounts_provider(), self)
+        dialog = OperatorSignInDialog(self._client_provider, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.sign_in:
             self.set_sign_in(dialog.sign_in)
             return True

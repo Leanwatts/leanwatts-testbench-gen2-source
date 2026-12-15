@@ -50,9 +50,9 @@ WHAT IS NEW IN 1.2.0 (AKASA PDI)
   until the analyzer's power-factor sign is checked on the bench.
 - Work-order PDI results are sent to the Ops dashboard (Testing/QA) when it is configured;
   without a network they wait and are sent later.
-- Operator sign-in for PDI now matches Ops: LW employee number and password, or Google in the
-  browser. Without a network it falls back to the local operator accounts (marked offline).
-  Calibration sessions still use the local operator accounts.
+- Operator sign-in for PDI is Ops only: LW employee number and password, or Google in the
+  browser, exactly as on the Ops dashboard. There is no local username or password; if Ops
+  cannot be reached nobody can sign in to PDI.
 
 ALSO NEW (from 1.1.17, first released here)
 - Bundled recipe "Ruchira 48V 20A 1.2kW non-CAN" is added to Variant Recipes at start-up if no

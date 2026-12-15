@@ -41,7 +41,7 @@ class PdiPageTests(unittest.TestCase):
         self.service = FakePdiService()
         self.outbox = Outbox(Path(self.temp.name) / "outbox_pdi")
         self.controller = PdiController(lambda: self.service, outbox=self.outbox, station_name=lambda: "LW-EOL-01")
-        self.page = PdiPage(self.controller, lambda: None, lambda: None)
+        self.page = PdiPage(self.controller, lambda: None)
         self.page.fetch_worklist = lambda ref: worklist_payload(ref)
         self.page.signin.set_sign_in(SignIn(Operator("Asha", "LW-131", "password")))
         self.page.resize(1300, 900)
@@ -352,7 +352,7 @@ class PdiPageTests(unittest.TestCase):
         def broken():
             raise RuntimeError("database is locked")
         controller = PdiController(broken)
-        page = PdiPage(controller, lambda: None, lambda: None)
+        page = PdiPage(controller, lambda: None)
         page.refresh_start()
         self.assertIn("database is locked", page.banner.text())
         self.assertFalse(page.start_session_button.isEnabled())

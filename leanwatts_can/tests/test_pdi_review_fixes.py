@@ -25,18 +25,14 @@ class ReviewFixes(unittest.TestCase):
         measurements, _ = summarise(rows, CycleOutcome(), False)
         self.assertEqual(measurements["peak_a"], 24.0)
 
-    def test_only_an_unreachable_dashboard_falls_back_to_local_accounts(self):
+    def test_ops_errors_never_sign_anyone_in(self):
         class Client:
             def __init__(self, kind): self.kind = kind
             def operator_sign_in(self, *_): raise DashboardError(self.kind, 404, "Not found")
 
-        class Accounts:
-            def authenticate(self, *_): return {"id": "LW-1", "name": "Local"}
-
-        with self.assertRaises(ValueError):
-            operator_signin.sign_in_with_password(lambda: Client("not_found"), Accounts(), "LW-1", "pw")
-        result = operator_signin.sign_in_with_password(lambda: Client("network"), Accounts(), "LW-1", "pw")
-        self.assertTrue(result.offline)
+        for kind in ("not_found", "network", "server"):
+            with self.assertRaises(ValueError):
+                operator_signin.sign_in_with_password(lambda k=kind: Client(k), "LW-1", "pw")
 
 
 if __name__ == "__main__":

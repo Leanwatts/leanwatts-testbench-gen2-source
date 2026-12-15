@@ -177,7 +177,7 @@ class DispatchDateDialog(QDialog):
 
 
 class PdiPage(QWidget):
-    def __init__(self, controller, client_provider, local_accounts_provider, parent=None):
+    def __init__(self, controller, client_provider, parent=None):
         super().__init__(parent)
         self.setObjectName("Root")
         self.controller = controller
@@ -189,7 +189,7 @@ class PdiPage(QWidget):
         self._eic_ports = []
         self._last_result = None
         self._instruments_ok = False  # set by a passing Check both; required before a test starts
-        self._build(client_provider, local_accounts_provider)
+        self._build(client_provider)
         controller.phase.connect(self._on_phase)
         controller.reading.connect(self._on_reading)
         controller.log.connect(self._on_log)
@@ -202,14 +202,14 @@ class PdiPage(QWidget):
         self.stack.setCurrentIndex(0)  # the store is read on first show, not at construction
 
     # ------------------------------------------------------------------ build
-    def _build(self, client_provider, local_accounts_provider):
+    def _build(self, client_provider):
         body = QVBoxLayout(self)
         body.setContentsMargins(0, 10, 0, 0)
         body.setSpacing(10)
         header = QHBoxLayout()
         header.addWidget(caption("PDI inspection", large=True))
         header.addStretch(1)
-        self.signin = SignedInBar(client_provider, local_accounts_provider)
+        self.signin = SignedInBar(client_provider)
         header.addWidget(self.signin, 2)
         body.addLayout(header)
         self.banner = QLabel("")
