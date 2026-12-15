@@ -8,7 +8,9 @@ import socket
 from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+from . import tls
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
@@ -120,7 +122,7 @@ class DashboardClient:
             raise ValueError("The dashboard timeout must be between 0 and 60 seconds.")
         self._api_key = api_key.strip()
         self._timeout = float(timeout)
-        self._opener = opener or build_opener(_NoRedirects)
+        self._opener = opener or build_opener(_NoRedirects, HTTPSHandler(context=tls.context()))
 
     def __repr__(self):
         return "DashboardClient(" + self.base_url + ", key=<hidden>)"
