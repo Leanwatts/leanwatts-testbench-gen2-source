@@ -112,9 +112,9 @@ class ExcelTests(PdiTestCase):
         self.assertIn("M6>=56.9", c["Q6"]["f"])
         self.assertIn("M6<=57.15", c["Q6"]["f"])
 
-    def test_pf_not_consistent_leaves_j_and_k_blank(self):
+    def test_inconsistent_power_keeps_signed_watts_and_labels_ratio(self):
         b = self.bench()
-        b.eic_kw = {"fixed": dict(t=0, ac_v=230.0, ac_a=6.0, ac_w=1400.0, pf=0.0, hz=50.0, ac_kwh=0, dc_v=55, dc_a=24, dc_w=1300, dc_kwh=0)}
+        b.eic_kw = {"fixed": dict(t=0, ac_v=214.1, ac_a=6.855, ac_w=-1503.0, pf=1.0, hz=50.0, ac_kwh=0, dc_v=55, dc_a=24, dc_w=1300, dc_kwh=0)}
         s = b.session()
         r = b.run(s, *serial(1))
         self.assertEqual(r.result, "PASS", r.reasons)
@@ -123,7 +123,10 @@ class ExcelTests(PdiTestCase):
         out = b.tmp / "n.xlsx"
         b.svc.export_akasa_xlsx(s.id, out, "2026-12-15")
         c = self.cells(self.sheet(out)[0])
-        self.assertIsNone(c["J6"]["f"])
+        self.assertAlmostEqual(float(c["J6"]["v"]), -1503)
+        self.assertEqual(c["I6"]["v"], "VA/|W| 0.976")
+        self.assertIn("G6*H6/ABS(J6)", c["I6"]["f"])
+        self.assertIsNone(c["K6"]["v"])
 
     def test_logo_only_when_local_file_exists(self):
         b, s, out = self.build(logo=True)
