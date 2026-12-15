@@ -21,7 +21,7 @@ class ReviewFixes(unittest.TestCase):
 
     def test_peak_current_is_rounded_like_the_grader(self):
         rows = [{"on": 1, "flags": 0, "i": 24.0004, "power": 1.0, "step": "CV 53 V", "stable": True}]
-        measurements, _ = summarise(rows, None, True)
+        measurements, _ = summarise(rows, None, False)
         self.assertEqual(measurements["peak_a"], 24.0)
 
     def test_only_an_unreachable_dashboard_falls_back_to_local_accounts(self):
