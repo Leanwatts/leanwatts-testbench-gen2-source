@@ -5,7 +5,7 @@ import copy
 import sys
 from datetime import datetime
 from pathlib import Path
-from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtCore import QLockFile, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget)
@@ -38,7 +38,7 @@ from .dashboard_settings_page import DashboardSettingsPage
 from .outbox import Outbox
 from .outbox_service import OutboxService, PdiOutboxService
 from .pdi_controller import PdiController
-from .pdi_page import PdiPage
+from .pdi_page import PdiPage, PdiRecipesPage
 from .appearance_settings import AppearanceSettings
 from .about_page import AboutPage
 from .branding import app_icon, logo_label, footer_widget
@@ -87,12 +87,17 @@ class CalibrationWindow(QMainWindow):
         header = QHBoxLayout()
         header.addWidget(logo_label(height=34))
         header.addSpacing(10)
-        subtitle = QLabel("TESTBENCH GEN2")
+        self.subtitle = subtitle = QLabel("TESTBENCH")
         subtitle.setObjectName("Caption")
         header.addWidget(subtitle)
         header.addStretch()
         self.mode_badge = theme.pill("LIVE BENCH", theme.ACCENT)
         header.addWidget(self.mode_badge)
+        self.run_stop = QPushButton("Stop")
+        self.run_stop.setObjectName("AbortButton")
+        self.run_stop.clicked.connect(self._stop_shortcut)
+        self.run_stop.hide()
+        header.addWidget(self.run_stop)
         header.addWidget(theme.pill(VERSION, theme.MUTED))
         self.user_label = QLabel("Not signed in")
         self.user_label.setObjectName("Caption")
@@ -139,9 +144,13 @@ class CalibrationWindow(QMainWindow):
         self.settings_page.addTab(self.appearance_page, "Appearance")
         self.settings_page.addTab(self.about_page, "About")
         self.about_page.updates_requested.connect(lambda: self.settings_page.setCurrentWidget(self.update_page))
-        for name, page in (("Auto Calibration Session", self.operator_page),
+        self.home_page = self._make_home()
+        self.pdi_recipes = PdiRecipesPage(self.pdi_page)
+        self.workspace = "home"
+        for name, page in (("Home", self.home_page),
+                          ("Auto Calibration Session", self.operator_page),
                           ("Test", self.test_page),
-                          ("PDI", self.pdi_page),
+                          ("PDI", self.pdi_page), ("Recipes", self.pdi_recipes),
                           ("Firmware Programming", self.firmware_page),
                           ("Variant Recipes", self.recipes), ("History && Reports", self.history_page),
                           ("Load Setup", self.load_setup), ("Manual Calibration", self.legacy_page),
@@ -175,6 +184,65 @@ class CalibrationWindow(QMainWindow):
         self.load_setup.configured_changed.connect(lambda _: self.operator_page.refresh())
         self.update_page.install_started.connect(self.close)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self._select_workspace("home")
+
+    def _make_home(self):
+        home = QWidget()
+        body = QVBoxLayout(home)
+        body.setContentsMargins(48, 24, 48, 24)
+        body.addStretch()
+        heading = QLabel("Choose a workflow")
+        heading.setStyleSheet("font-size: 28px; font-weight: 600;")
+        body.addWidget(heading)
+        body.addSpacing(20)
+        row = QHBoxLayout()
+        row.setSpacing(22)
+        body.addLayout(row)
+        body.addStretch()
+
+        def card(key, title, description, action):
+            button = QPushButton()
+            button.setAccessibleName(title)
+            button.setMinimumHeight(215)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            content = QVBoxLayout(button)
+            content.setContentsMargins(26, 24, 26, 24)
+            for text, size in ((title, 23), (description, 15), (action + "   →", 16)):
+                label = QLabel(text)
+                label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                label.setWordWrap(True)
+                label.setStyleSheet(f"background: transparent; font-size: {size}px; font-weight: {400 if size == 15 else 600};")
+                content.addWidget(label)
+                if size == 15:
+                    content.addStretch()
+            row.addWidget(button, 1)
+            button.clicked.connect(lambda: self._select_workspace(key))
+            return button
+
+        self.gen1_card = card("pdi", "Gen-1 PDI", "Inspect a work order or an individual charger with the Maynuo load and EIC analyzer.", "Open PDI")
+        self.gen2_card = card("eol", "Gen-2 EoL Calibration", "Calibrate chargers, run tests, program firmware and review reports.", "Open calibration")
+        return home
+
+    def _select_workspace(self, key):
+        if key != self.workspace and (self._workspace_busy_reason("navigation") or self.legacy_page.device_open):
+            if self.legacy_page.device_open:
+                self.tabs.setCurrentWidget(self.legacy_page)
+            elif self.load_setup.busy:
+                self.tabs.setCurrentWidget(self.load_setup)
+            else:
+                self.tabs.setCurrentWidget(self.pdi_page if self.workspace == "pdi" else self.operator_page)
+            QMessageBox.information(self, "Workflow in use", "Finish the active operation and close any open CAN device before switching.")
+            return
+        self.workspace = key
+        self.subtitle.setText({"home": "TESTBENCH", "pdi": "GEN-1 PDI", "eol": "GEN-2 EOL CALIBRATION"}[key])
+        target = {"home": self.home_page, "pdi": self.pdi_page, "eol": self.operator_page}[key]
+        self.tabs.setTabVisible(self.tabs.indexOf(target), True)
+        self.tabs.setCurrentWidget(target)
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            common = page in (self.home_page, self.settings_page)
+            pdi = page in (self.pdi_page, self.pdi_recipes)
+            self.tabs.setTabVisible(index, common or (pdi and key == "pdi") or (not pdi and key == "eol"))
 
     def _close_foreign_session(self, person):
         """After sign-in: keep an open calibration session only if this person started it; close any other
@@ -198,6 +266,7 @@ class CalibrationWindow(QMainWindow):
         page.stage.setText("Signed out")
         page.detail.setText("")
         self.pdi_page.reset_person_state()
+        self._select_workspace("home")
 
     # ---- who is signed in (Ops sign-in at start-up; see startup_gate.py and current_operator.py)
     def run_gate(self):
@@ -268,6 +337,8 @@ class CalibrationWindow(QMainWindow):
         return False
 
     def _tab_changed(self, index):
+        if self.tabs.widget(index) is self.home_page and self.workspace != "home":
+            self._select_workspace("home")
         if self.tabs.widget(index) is self.history_page:
             self.history_page.refresh()
 
@@ -330,7 +401,10 @@ class CalibrationWindow(QMainWindow):
         firmware_busy = bool(getattr(self, "firmware_controller", None) and self.firmware_controller.busy)
         pdi_busy = bool(getattr(self, "pdi_controller", None) and self.pdi_controller.busy)
         active = active or self.test_controller.busy or firmware_busy or pdi_busy
-        for page in (self.recipes, self.load_setup, self.legacy_page, self.settings_page):
+        self.run_stop.setVisible(active)
+        for index in range(self.settings_page.count()):
+            self.settings_page.widget(index).setEnabled(not active)
+        for page in (self.recipes, self.load_setup, self.legacy_page, self.home_page, self.pdi_recipes):
             self.tabs.setTabEnabled(self.tabs.indexOf(page), not active)
         self.recipes.set_busy(active)
         self.mode_badge.setText("RUNNING" if active else
@@ -458,6 +532,8 @@ class CalibrationWindow(QMainWindow):
             self.operator_page.start("calibration")
 
     def _scan_shortcut(self):
+        if self.workspace != "eol" or not self.operator_page.isEnabled():
+            return
         self.tabs.setCurrentWidget(self.operator_page)
         self.operator_page.serial.setFocus()
         self.operator_page.serial.selectAll()
@@ -547,6 +623,7 @@ def main(argv=None):
     else:
         window.operator_page.set_mode("simulation")
     if args.original_ui:
+        window._select_workspace("eol")
         window.tabs.setCurrentWidget(window.legacy_page)
     size = app.primaryScreen().availableGeometry().size()
     window.resize(min(1400, size.width() - 16), min(900, size.height() - 36))
