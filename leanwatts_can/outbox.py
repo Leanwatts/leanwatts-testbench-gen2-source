@@ -292,6 +292,15 @@ class Outbox:
         state = dict(self._state_of(item), attempts=0, next_attempt_at=now, last_error="", dead_at=None)
         return self._move(item, "dead", "pending", state)
 
+    def retry_now(self, client_report_id, now=None):
+        """Make a waiting (backed-off) item due immediately. The attempt count and last error are kept."""
+        now = self._clock() if now is None else now
+        item = self._find(client_report_id)
+        if item is None or item.folder != "pending":
+            return item
+        self._write_state(item, "pending", dict(self._state_of(item), next_attempt_at=now))
+        return self._item("pending", client_report_id)
+
     def status_map(self):
         """{(session_id, serial): most recent item} for the whole outbox from one scan of the three folders."""
         best = {}

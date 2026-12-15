@@ -41,6 +41,16 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.2
+- The app asks you to sign in when it opens, with your Ops dashboard login: LW employee number and
+  password, or Google in the browser. There is no local username or password. If Ops cannot be
+  reached, nobody can sign in. The signed-in person is recorded on sessions, reports, firmware and
+  PDI results, and a Sign out button in the header returns to the sign-in (not while a run or
+  session is active).
+- PDI tab: the Work order field is now a dropdown of the Ops work orders. Picking one downloads its
+  serials from Ops automatically; the first/last range is taken from the Ops list and the Leanwatts
+  serial must be one of its serials. A sync line shows whether results were sent to Ops, with Retry.
+
 WHAT IS NEW IN 1.2.1
 - Software updates now check the Leanwatts source repository's releases, so later versions can be
   found with Check for updates. Install 1.2.1 from the local update file once; after that, updates

@@ -43,6 +43,7 @@ class PdiEngineIntegrationTests(unittest.TestCase):
         self.page._instruments_ok = True
         self.page.work_order.setText("WO-S00479")
         self.page._download()
+        self.assertTrue(wait_for(self.app, lambda: self.page._worklist is not None))
         self.page.first_spin.setValue(1)
         self.page.last_spin.setValue(10)
         self.page._start_session()

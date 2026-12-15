@@ -16,7 +16,7 @@ from . import theme
 from .serial_numbers import validate_serial
 from .test_programs import DEFAULT_FILENAME, ensure_programs, list_programs, load_program
 from .workspace_identity import WorkspaceIdentity
-from .station_identity import station_operator
+from .current_operator import current_operator
 
 
 def _label(text="", large=False):
@@ -181,7 +181,7 @@ class TestProgramPage(QWidget):
         body.addLayout(footer)
 
     def refresh_context(self, recipe=None, operator=None, busy=False, readiness=""):
-        self._recipe, self._operator = recipe, copy.deepcopy(operator or station_operator())
+        self._recipe, self._operator = recipe, copy.deepcopy(operator or current_operator())
         self._external_busy = bool(busy)
         self._readiness = str(readiness or "")
         self.identity.set_operator(operator)

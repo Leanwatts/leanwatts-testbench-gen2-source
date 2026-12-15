@@ -1,4 +1,5 @@
-"""1.1.17: no operator login. One built-in identity; an upgraded station's old accounts and open session. Fakes only."""
+"""No local operator login: no accounts, no LoginDialog. The only sign-in is the Ops gate (startup_gate.py);
+the built-in station identity is only the fallback when nobody has signed in (tests, headless). Fakes only."""
 import ast
 import json
 import os
@@ -17,6 +18,7 @@ from leanwatts_can.dashboard_client import DashboardClient
 from leanwatts_can.gui import CalibrationWindow
 from leanwatts_can.outbox_service import report_body
 from leanwatts_can.session_store import SessionStore
+from leanwatts_can import current_operator
 from leanwatts_can.station_identity import (STATION_OPERATOR, STATION_SIGN_OFF_TEXT, close_foreign_session,
                                             station_operator)
 from test_eol_report import SERIAL, pass_attempt, session as eol_session
@@ -72,6 +74,26 @@ class NoLoginTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        current_operator.clear()  # nobody signed in: the station identity is the fallback
+
+    def test_windows_built_by_tests_never_show_the_gate_but_real_start_up_does(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("leanwatts_can.gui.run_startup_gate", side_effect=AssertionError("gate in a test window")) as gate:
+            window = CalibrationWindow(Path(folder))
+            window.close()
+            gate.assert_not_called()
+        source = (RUNTIME_DIR / "gui.py").read_text(encoding="utf-8")
+        main_body = source.split("def main(", 1)[1]
+        self.assertIn("window.run_gate()", main_body)  # the real start-up path asks; the constructor does not
+        self.assertNotIn("run_gate", source.split("def main(", 1)[0].split("class CalibrationWindow", 1)[1].split("def run_gate", 1)[0])
+
+    def test_runtime_has_no_local_password_check(self):
+        for name in ("startup_gate.py", "current_operator.py"):
+            text = (RUNTIME_DIR / name).read_text(encoding="utf-8")
+            for banned in ("hashlib", "bcrypt", "pbkdf2", "operators.json"):
+                self.assertNotIn(banned, text)
 
     def test_runtime_modules_do_not_reference_login_or_accounts(self):
         offenders = []

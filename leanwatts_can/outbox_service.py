@@ -61,6 +61,10 @@ class OutboxService(QObject):
         self.paused_message = ""
         self.changed.emit()
 
+    def poll_now(self):
+        """Send what is due now (an explicit Retry); same rules as the timer."""
+        self._on_timer()
+
     def _on_timer(self):
         summary = self.tick(self._clock())
         if summary["sent"] or summary["failed"] or summary["dead"]:
