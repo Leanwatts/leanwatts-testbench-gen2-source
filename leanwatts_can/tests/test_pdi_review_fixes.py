@@ -4,6 +4,7 @@ import unittest
 from leanwatts_can import operator_signin
 from leanwatts_can.dashboard_client import DashboardError
 from leanwatts_can.pdi import grading
+from leanwatts_can.pdi.cycle import CycleOutcome
 from leanwatts_can.pdi.recipe import Recipe
 from leanwatts_can.pdi.summary import summarise
 
@@ -21,7 +22,7 @@ class ReviewFixes(unittest.TestCase):
 
     def test_peak_current_is_rounded_like_the_grader(self):
         rows = [{"on": 1, "flags": 0, "i": 24.0004, "power": 1.0, "step": "CV 53 V", "stable": True}]
-        measurements, _ = summarise(rows, None, False)
+        measurements, _ = summarise(rows, CycleOutcome(), False)
         self.assertEqual(measurements["peak_a"], 24.0)
 
     def test_only_an_unreachable_dashboard_falls_back_to_local_accounts(self):
