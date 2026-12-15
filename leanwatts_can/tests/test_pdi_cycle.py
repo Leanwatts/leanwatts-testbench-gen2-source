@@ -41,7 +41,9 @@ class CycleTests(PdiTestCase):
         first_on = next(i for i, x in enumerate(rows) if x["on"] == 1)
         self.assertGreater(first_on, rows.index(ocv[-1]))
         cmds = b.loads[0].commands
-        self.assertLess(cmds.index("remote"), cmds.index("on"))
+        self.assertEqual(cmds[:3], ["remote", "configure CV 53", "on"])
+        off = cmds.index("off")
+        self.assertEqual(cmds[off:off + 3], ["off", "configure CC 1.5", "on"])
 
     def test_peak_current_boundaries_end_to_end(self):
         _, _, r = self.go(i_cv53=24.0, i_cv55=24.0)
