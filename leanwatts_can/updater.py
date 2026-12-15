@@ -122,7 +122,7 @@ def _asset_name(value):
     return value
 
 
-def _release(manifest, current_version=CURRENT_VERSION, *, needs_url=True, full_only=False):
+def _release(manifest, current_version=CURRENT_VERSION, *, needs_url=True):
     if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest.get("schema") != 1 or manifest.get("application") != APPLICATION:
         raise ValueError("This update manifest is not for Leanwatts Testbench Gen2.")
     version = manifest.get("version")
@@ -134,10 +134,6 @@ def _release(manifest, current_version=CURRENT_VERSION, *, needs_url=True, full_
                 and p.get("base_version") and version_key(p["base_version"]) == version_key(current_version)]
     full = [p for p in packages if p.get("package_type", "full") == "full"]
     package = (matching or full or ([] if newer else packages))
-    if full_only:
-        if not full:
-            raise ValueError("This folder needs a release with a full installer.")
-        package = full
     if not package:
         raise ValueError("This update needs a different installed base version. Obtain the full installer or the update for this laptop's version.")
     package = package[0]
@@ -291,63 +287,7 @@ def download_update(release, destination_dir, *, token=None):
         raise
 
 
-def check_folder(folder, current_version=CURRENT_VERSION):
-    """Only use a release folder controlled by the station administrator."""
-    root = Path(folder).resolve(strict=True)
-    path = root / "update-manifest.json"
-    if not path.is_file() or path.resolve().parent != root:
-        raise ValueError("Select the release folder containing update-manifest.json.")
-    with path.open("rb") as source:
-        raw = source.read(65537)
-    if len(raw) > 65536:
-        raise ValueError("The update manifest is too large.")
-    manifest = _json_bytes(raw)
-    release = _release(manifest, current_version, needs_url=False, full_only=True)
-    release.update(source="folder", folder=str(root))
-    if release["available"]:
-        _folder_installer(release)
-    return release
-
-
-def _folder_installer(release):
-    root = Path(release["folder"])
-    details = release["installer"]
-    source = root / details["asset_name"]
-    if not source.is_file() or source.resolve().parent != root or source.stat().st_size != details["size"]:
-        raise ValueError("Missing or incomplete full installer. Check folder sync for " + source.name)
-    return source
-
-
-def _copy_folder_update(data_dir, release):
-    if not release["available"] or release["package_type"] != "full":
-        raise ValueError("Choose a newer full installer.")
-    source = _folder_installer(release)
-    details = release["installer"]
-    cache = Path(data_dir) / "updates" / details["sha256"][:16]
-    cache.mkdir(parents=True, exist_ok=True)
-    target = cache / details["filename"]
-    temp = None
-    try:
-        with source.open("rb") as src, tempfile.NamedTemporaryFile(dir=cache, delete=False) as dest:
-            temp = Path(dest.name)
-            remaining = details["size"]
-            while remaining:
-                chunk = src.read(min(65536, remaining))
-                if not chunk:
-                    raise ValueError("Incomplete copy. Retry after folder sync.")
-                dest.write(chunk)
-                remaining -= len(chunk)
-        verify_installer(temp, details)
-        temp.replace(target)
-        return target
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
-
-
 def download_configured(data_dir, release):
-    if release.get("source") == "folder":
-        return _copy_folder_update(data_dir, release)
     token = None
     if release.get("source") in ("github_app", "github_public"):
         config = github_auth.channel_config()

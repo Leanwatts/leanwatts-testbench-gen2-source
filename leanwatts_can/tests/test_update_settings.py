@@ -32,21 +32,6 @@ class UpdateSettingsChecks(unittest.TestCase):
         self.network.stop(); self.browser.stop(); self.connection.stop(); self.configured.stop()
         self.folder.cleanup()
 
-    def test_folder_is_persistent_and_independent_of_login(self):
-        self.page._set_folder(self.folder.name)
-        self.assertTrue(self.page.check_button.isEnabled())
-        other = UpdateSettingsPage(self.folder.name)
-        try:
-            self.assertEqual(other.folder, self.folder.name)
-            with patch.object(other._executor, "submit") as submit:
-                other._check()
-                self.assertEqual(submit.call_args.args[0].__name__, "check_folder")
-        finally:
-            other.dispose()
-            other.close()
-        self.page._set_folder("")
-        self.assertFalse(self.page.check_button.isEnabled())
-
     def start_result(self):
         future = Future()
         future.set_result(dict(user_code="TEST-CODE", device_code="fake-internal-code",

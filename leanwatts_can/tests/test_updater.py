@@ -23,31 +23,6 @@ def manifest(version="1.0.1", data=b"MZ local test payload", kind="full", base=N
 
 
 class UpdateTests(unittest.TestCase):
-    def test_folder_uses_full_setup_without_network_and_checks_copy(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(updater, "_open", side_effect=AssertionError):
-            root = Path(tmp)
-            doc = manifest()
-            doc["packages"] = [manifest(kind="delta", base="1.0.0"), manifest()]
-            path = root / "update-manifest.json"
-            path.write_text(json.dumps(doc))
-            setup = root / "test-setup.exe"
-            setup.write_bytes(b"MZ local test payload")
-            release = updater.check_folder(root, "1.0.0")
-            self.assertEqual(release["package_type"], "full")
-            self.assertFalse(updater.check_folder(root, "1.0.1")["available"])
-            staged = updater.download_configured(root, release)
-            self.assertNotEqual(staged, setup)
-            self.assertEqual(staged.read_bytes(), setup.read_bytes())
-            setup.write_bytes(b"MZ local test payloaX")
-            with self.assertRaisesRegex(ValueError, "checksum"):
-                updater.download_configured(root, release)
-            self.assertEqual(staged.read_bytes(), b"MZ local test payload")
-            doc["packages"].pop()
-            path.write_text(json.dumps(doc))
-            with self.assertRaisesRegex(ValueError, "full installer"):
-                updater.check_folder(root, "1.0.0")
-
-
     public = {"visibility": "public", "owner": "company", "repository": "release"}
     direct = "https://github.com/company/release/releases/latest/download/"
 
