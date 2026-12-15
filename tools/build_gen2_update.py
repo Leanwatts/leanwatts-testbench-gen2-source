@@ -41,6 +41,15 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.4
+- Update check: when GitHub's API cannot be reached, the app now tries the direct github.com download
+  and shows the real reason (DNS, timeout, certificate/clock, proxy) instead of a generic network message.
+- Home screen: after sign-in choose Gen-1 PDI or Gen-2 EoL Calibration; each shows only its own tabs.
+  A Stop button in the header appears during any run, and Settings is locked while a run is active.
+- Maynuo setup for PDI is checked more strictly (idle current, faults, limits) and a mismatch now reports
+  the expected and observed mode codes, setpoint, remote and input state. No ON command is sent after a mismatch.
+- Start-up lock errors name the busy station and offer Retry; the PDI database is closed cleanly on exit.
+
 WHAT IS NEW IN 1.2.3
 - PDI: fixes "Load mode/setpoint/input state readback did not match". The PDI tab commissioned the
   Maynuo load with the wrong mode codes (1/2); it now uses the codes the load reports
