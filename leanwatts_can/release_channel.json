@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "visibility": "public",
-  "owner": "pradeep-lw",
-  "repository": "leanwatts-testbench-gen2",
+  "owner": "tanuj-ui11",
+  "repository": "leanwatts-testbench-gen2-source",
   "manifest_asset": "update-manifest.json"
 }
