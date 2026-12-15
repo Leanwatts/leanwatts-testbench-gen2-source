@@ -79,6 +79,10 @@ STATUS: dict[str, tuple[str, str, str]] = {
     "RUNNING": ("▶", "RUNNING", ACCENT_SOFT),
     "INFO": ("•", "INFO", TEXT2),
     "IN PROGRESS": ("▶", "IN PROGRESS", ACCENT_SOFT),
+    # PDI verdicts and phase states: a review is neither pass nor fail; a simulation is never a pass
+    "REVIEW": ("◐", "REVIEW", WARNING),
+    "SIMULATION": ("◇", "SIMULATION", MUTED),
+    "WAITING": ("·", "WAITING", MUTED),
     # recipe workflow and feasibility
     "approved": ("✔", "approved", SUCCESS),
     "draft": ("✎", "draft", WARNING),
@@ -209,7 +213,7 @@ def apply_theme(key: str, app=None) -> str:
     CURRENT_THEME = key
     GREEN, VERMILLION, ORANGE, BLUE, PURPLE, GREY, INK, PANEL = (
         SUCCESS, DANGER, WARNING, ACCENT, HIGHLIGHT, MUTED, TEXT, BG_INPUT)
-    for status in ("SKIPPED", "NOT_RUN", "retired"):
+    for status in ("SKIPPED", "NOT_RUN", "retired", "SIMULATION", "WAITING"):
         symbol, label, _ = STATUS[status]
         STATUS[status] = (symbol, label, MUTED)
     for status in ("RUNNING", "IN PROGRESS"):
@@ -220,7 +224,7 @@ def apply_theme(key: str, app=None) -> str:
     for statuses, colour in ((("PASS", "OK", "approved", "EXECUTABLE"), SUCCESS),
                              (("FAIL", "NOT_EXECUTABLE"), DANGER),
                              (("ERROR",), HIGHLIGHT),
-                             (("ABORTED", "BLOCKED", "draft", "REDUCED"), WARNING)):
+                             (("ABORTED", "BLOCKED", "draft", "REDUCED", "REVIEW"), WARNING)):
         for status in statuses:
             symbol, label, _ = STATUS[status]
             STATUS[status] = (symbol, label, colour)

@@ -1,6 +1,7 @@
 """Bench client for the LeanWatts dashboard EoL API. Standard library only; importing performs no I/O."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import socket
@@ -124,8 +125,11 @@ class DashboardClient:
     def __repr__(self):
         return "DashboardClient(" + self.base_url + ", key=<hidden>)"
 
-    def _request(self, method, path, body=None, *, idempotency_key=None):
+    def _request(self, method, path, body=None, *, idempotency_key=None, extra_headers=None, status_errors=None):
+        """status_errors maps an HTTP status to (kind, message or None). None keeps the server's own short text.
+        Used by the person sign-in calls, where 401 means a wrong password and not a refused bench key."""
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT, "X-API-Key": self._api_key}
+        headers.update(extra_headers or {})
         data = None
         if body is not None:
             data = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -142,6 +146,9 @@ class DashboardClient:
         except HTTPError as exc:
             # Never copy headers or the key into messages; only a vetted error code and the server's short text.
             code, text = _error_info(exc, self._api_key)
+            if status_errors and exc.code in status_errors:
+                kind, message = status_errors[exc.code]
+                raise DashboardError(kind, exc.code, message or text or "The dashboard refused the request.") from None
             raise _status_error(exc.code, code, text) from None
         except (URLError, socket.timeout, OSError):
             raise DashboardError("network", None,
@@ -170,6 +177,26 @@ class DashboardClient:
     def work_order_serials(self, ref):
         return self._request("GET", "/work-orders/" + self._ref(ref, "work order number") + "/serials")
 
+    def work_orders(self):
+        return self._request("GET", "/work-orders")
+
+    def sign_off(self, ref, operator, note=None, station=None):
+        """Close one work order. The Idempotency-Key depends only on the work order, so a retry (or a second
+        press) can never create a second sign-off; the dashboard answers with the first one."""
+        quoted = self._ref(ref, "work order number")
+        if not isinstance(operator, str) or not 1 <= len(operator.strip()) <= 120:
+            raise ValueError("Sign-off needs the operator name and ID.")
+        body = {"operator": operator.strip()}
+        if note is not None:
+            if not isinstance(note, str) or len(note.strip()) > 1000:
+                raise ValueError("The sign-off note must be 1000 characters or fewer.")
+            if note.strip():
+                body["note"] = note.strip()
+        if station is not None and str(station).strip():
+            body["station"] = str(station).strip()[:120]
+        key = "signoff-" + hashlib.sha256(ref.strip().upper().encode("utf-8")).hexdigest()[:40]
+        return self._request("POST", "/work-orders/" + quoted + "/signoff", body, idempotency_key=key)
+
     def serial(self, serial):
         return self._request("GET", "/serials/" + self._ref(serial, "serial number"))
 
@@ -180,6 +207,49 @@ class DashboardClient:
             raise ValueError("The report needs a client report id of up to 80 characters.")
         payload = dict(body, client_report_id=client_report_id)
         return self._request("POST", "/reports", payload, idempotency_key=client_report_id)
+
+    # --- operator sign-in (the person, not the bench key; the key only carries the right to ask)
+    _SIGN_IN_ERRORS = {
+        401: ("credentials", "Employee number or password is incorrect."),
+        403: ("not_eligible", None),
+        429: ("throttled", "Too many sign-in attempts. Wait a few minutes and try again."),
+    }
+
+    def operator_sign_in(self, employee_id, password):
+        """Employee number + password. Returns {"person": {"name", "employee_id"}, "method": "password"}.
+        A wrong password is DashboardError kind "credentials"; an ineligible login is "not_eligible"."""
+        if not isinstance(employee_id, str) or not 1 <= len(employee_id.strip()) <= 64:
+            raise ValueError("Enter your employee number.")
+        if not isinstance(password, str) or not 1 <= len(password) <= 256:
+            raise ValueError("Enter your password.")
+        return self._request("POST", "/operator/sign-in", {"employee_id": employee_id.strip(), "password": password},
+                             status_errors=self._SIGN_IN_ERRORS)
+
+    def web_sign_in_start(self):
+        """Ask the dashboard for a browser sign-in. Returns {"request_id", "poll_secret", "url", "expires_at"}."""
+        return self._request("POST", "/operator/web-sign-in", {})
+
+    def web_sign_in_poll(self, request_id, poll_secret):
+        """{"state": "waiting"|"denied"|"expired"} or, once, {"state": "allowed", "person": {...}, "method": "web"}."""
+        if not isinstance(poll_secret, str) or not 8 <= len(poll_secret) <= 256 or any(ord(c) < 33 or ord(c) > 126 for c in poll_secret):
+            raise ValueError("The sign-in request is not valid.")
+        return self._request("GET", "/operator/web-sign-in/" + self._ref(request_id, "sign-in request"),
+                             extra_headers={"X-Poll-Secret": poll_secret},
+                             status_errors={404: ("not_found", "This sign-in request is no longer valid.")})
+
+    # --- PDI results
+    def post_pdi_result(self, body, client_result_id):
+        """One PDI attempt of a work-order run. Idempotent by client_result_id (a replay answers 200)."""
+        if not isinstance(body, dict):
+            raise ValueError("The PDI result must be an object.")
+        if not isinstance(client_result_id, str) or not 1 <= len(client_result_id) <= 80:
+            raise ValueError("The PDI result needs a client result id of up to 80 characters.")
+        payload = dict(body, client_result_id=client_result_id)
+        return self._request("POST", "/pdi-results", payload, idempotency_key=client_result_id)
+
+    def pdi_results(self, work_order):
+        """Latest PDI result per serial for one work order."""
+        return self._request("GET", "/pdi-results?work_order=" + self._ref(work_order, "work order number"))
 
     def get_report(self, report_id):
         return self._request("GET", "/reports/" + self._ref(report_id, "report id"))

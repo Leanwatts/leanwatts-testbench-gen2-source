@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QScrollArea
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can.test_program_page import TestProgramPage
 from leanwatts_can.test_programs import DEFAULT_FILENAME
 
@@ -29,7 +30,7 @@ class TestProgramPageTests(unittest.TestCase):
         self.page.refresh_context(dict(name="48 V · 20 A"), dict(name="Operator", id="7"))
         self.page.serial.setText("WO-S00430-1-001")
 
-    def test_login_variant_and_serial_are_required_and_busy_locks_inputs(self):
+    def test_variant_and_serial_are_required_no_sign_in_and_busy_locks_inputs(self):
         self.assertFalse(self.page.start_button.isEnabled())
         self.ready()
         self.assertTrue(self.page.start_button.isEnabled())

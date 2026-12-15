@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can.core import Recipe
 from leanwatts_can.protocol import CONFIG
 from leanwatts_can.recipe_page import RecipePage, RAMP_DEFAULTS, AUTOMATIC_FIELDS, EDITABLE_FIELDS
@@ -245,8 +247,7 @@ class RecipeSaveTests(unittest.TestCase):
         session = SessionPage(self.data, legacy_stub(), store)
         session.timer.stop()
         self.pages.append(session)
-        session.accounts.upsert_operator("OP", "Test operator", "password", role="admin")
-        operator = session.accounts.authenticate("OP", "password")
+        operator = station_operator()
         session._authenticated_operator = operator
         session._session = store.start(operator)
         session.set_profiles(self.stored())

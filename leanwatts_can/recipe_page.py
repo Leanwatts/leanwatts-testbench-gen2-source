@@ -17,6 +17,7 @@ from . import theme
 from .core import Recipe
 from .protocol import encode_all_config
 from .recipe_defaults import apply_automatic_settings, automatic_settings_summary
+from .recipe_preset import PresetError, load_preset
 
 
 PARAMETER_PAIRS = [
@@ -54,6 +55,31 @@ def caption(value):
     label.setObjectName("Caption")
     label.setWordWrap(True)
     return label
+
+
+def validate_profile_records(records):
+    """Raise ValueError/KeyError/TypeError unless every saved variant record is usable.
+
+    Shared by RecipePage.load and the bundled-recipe seeding so both judge a
+    profiles.json file by exactly the same rule.
+    """
+    fields = EDITABLE_FIELDS + AUTOMATIC_FIELDS
+    for record in records:
+        recipe = Recipe.from_dict(record["recipe"])
+        if not isinstance(record["recipe"].get("name"), str) or not recipe.name.strip():
+            raise ValueError("A saved variant must have a name.")
+        if not isinstance(recipe.device_settings, dict) or not isinstance(recipe.termination_test, dict):
+            raise ValueError("Saved charger and cutoff settings must be named values.")
+        numbers = [getattr(recipe, key) for key in fields
+                   if getattr(recipe, key) is not None or key not in
+                   ("cc_test_load_voltage", "voltage_test_load_current")]
+        numbers += list(recipe.charger_values().values())
+        numbers += list(recipe.device_settings.values())
+        numbers += [value for key, value in recipe.termination_test.items() if key != "enabled"]
+        if any(type(value) not in (int, float) or not math.isfinite(value) for value in numbers):
+            raise ValueError("Saved numeric settings must be finite numbers.")
+        if type(record.get("revision")) is not int or record["revision"] < 1:
+            raise ValueError("Invalid recipe revision.")
 
 
 def atomic_json(path, value):
@@ -101,6 +127,10 @@ class RecipePage(QWidget):
         self.new_button = QPushButton("New variant")
         self.new_button.clicked.connect(self.new_variant)
         toolbar.addWidget(self.new_button)
+        self.import_button = QPushButton("Import preset…")
+        self.import_button.setToolTip("Fill a new variant from a preset file (JSON, or CSV with field,value rows). Nothing is saved until you press Save variant.")
+        self.import_button.clicked.connect(lambda checked=False: self.import_preset())
+        toolbar.addWidget(self.import_button)
         self.save_button = QPushButton("Save variant")
         self.save_button.setObjectName("Primary")
         self.save_button.clicked.connect(self.save_variant)
@@ -330,33 +360,24 @@ class RecipePage(QWidget):
             message += " Blank numeric fields were saved as 0."
         self._set_status(message, "ready" if ready else "draft")
 
-    def load(self):
+    def load(self, preselect=()):
+        """Read profiles.json. ``preselect`` names recipes to open on, e.g. ones just seeded."""
         path = self.data_dir / "profiles.json"
         if path.exists():
             try:
                 records = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(records, list):
                     raise ValueError("Recipe file must contain a list.")
-                for record in records:
-                    recipe = Recipe.from_dict(record["recipe"])
-                    if not isinstance(record["recipe"].get("name"), str) or not recipe.name.strip():
-                        raise ValueError("A saved variant must have a name.")
-                    if not isinstance(recipe.device_settings, dict) or not isinstance(recipe.termination_test, dict):
-                        raise ValueError("Saved charger and cutoff settings must be named values.")
-                    numbers = [getattr(recipe, key) for key in self.fields
-                               if getattr(recipe, key) is not None or key not in
-                               ("cc_test_load_voltage", "voltage_test_load_current")]
-                    numbers += list(recipe.charger_values().values())
-                    numbers += list(recipe.device_settings.values())
-                    numbers += [value for key, value in recipe.termination_test.items() if key != "enabled"]
-                    if any(type(value) not in (int, float) or not math.isfinite(value) for value in numbers):
-                        raise ValueError("Saved numeric settings must be finite numbers.")
-                    if type(record.get("revision")) is not int or record["revision"] < 1:
-                        raise ValueError("Invalid recipe revision.")
+                validate_profile_records(records)
                 self.records = records
             except Exception as exc:
                 self._load_error = f"Saved recipes could not be read: {exc}. The existing file has been preserved."
-        self._populate(0)
+        # No last-used variant is stored anywhere, so every start opens on the first record,
+        # except for a recipe the caller preselects (a bundled recipe added at this start-up).
+        wanted = {name.casefold() for name in preselect}
+        first = next((i for i, record in enumerate(self.records)
+                      if record["recipe"]["name"].casefold() in wanted), 0)
+        self._populate(first)
         if not self.records:
             self.new_variant()
         if self._load_error:
@@ -410,6 +431,34 @@ class RecipePage(QWidget):
         self._show_recipe(recipe)
         self._set_status("New variant · Unsaved changes. Enter a name, then save your draft.", "info")
         self.name.setFocus()
+
+    def import_preset(self, path=None):
+        """Load a preset file into the editor as an unsaved new variant."""
+        if self._busy:
+            return
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Import recipe preset", "",
+                                                  "Recipe presets (*.json *.csv *.txt);;All files (*)")
+            if not path:
+                return
+        try:
+            recipe, ignored = load_preset(path)
+        except PresetError as exc:
+            self._set_status(f"Preset not imported. {exc}", "error")
+            return
+        self.selector.setCurrentIndex(-1)
+        self._show_recipe(recipe)
+        self._mark_unsaved()
+        message = f"Preset loaded from {Path(path).name} · Unsaved changes. Check the values"
+        message += ", enter a name," if not recipe.name.strip() else ","
+        message += " then save your draft."
+        if recipe.name.strip() and any(r["recipe"]["name"].casefold() == recipe.name.strip().casefold()
+                                       for r in self.records):
+            message += " A saved variant with this name exists; saving will replace it as a new revision."
+        if ignored:
+            message += " Ignored: " + ", ".join(ignored[:6]) + ("…" if len(ignored) > 6 else "") + "."
+        self._set_status(message, "info")
+        (self.name if not recipe.name.strip() else self.save_button).setFocus()
 
     def _number(self, key, edit, *, allow_blank):
         text = edit.text().strip()

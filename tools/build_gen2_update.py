@@ -19,12 +19,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from build_gen2_delta import CSC, build as build_delta, digest, read_release, safe_name, version_parts  # noqa: E402
+from build_gen2_delta import CSC, build as build_delta, digest, read_release, render_installer, safe_name, version_parts  # noqa: E402
 
 PREFIX = "CAN-Calibration/"
 APPLICATION = "leanwatts-testbench-gen2"
@@ -40,7 +41,44 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
-WHAT IS NEW (since 1.1.11)
+WHAT IS NEW IN 1.2.2
+- The app asks you to sign in when it opens, with your Ops dashboard login: LW employee number and
+  password, or Google in the browser. There is no local username or password. If Ops cannot be
+  reached, nobody can sign in. The signed-in person is recorded on sessions, reports, firmware and
+  PDI results, and a Sign out button in the header returns to the sign-in (not while a run or
+  session is active).
+- PDI tab: the Work order field is now a dropdown of the Ops work orders. Picking one downloads its
+  serials from Ops automatically; the first/last range is taken from the Ops list and the Leanwatts
+  serial must be one of its serials. A sync line shows whether results were sent to Ops, with Retry.
+
+WHAT IS NEW IN 1.2.1
+- Software updates now check the Leanwatts source repository's releases, so later versions can be
+  found with Check for updates. Install 1.2.1 from the local update file once; after that, updates
+  are offered in the app. Nothing else changed from 1.2.0.
+
+WHAT IS NEW IN 1.2.0 (AKASA PDI)
+- New PDI tab: the AKASA 57 V / 25 A pre-dispatch inspection (no CAN). Pair the Maynuo load and
+  the EIC analyzer on the tab, scan the AKASA serial (and the Leanwatts serial in work-order mode),
+  press Start, switch the charger on only when asked. The test runs OCV, 53 V, 55 V, taper and
+  cutoff and grades PASS, FAIL or REVIEW with the reasons. Results are kept on this PC and can be
+  exported as the AKASA Excel report, CSV or a JSON backup. Efficiency is shown as unverified
+  until the analyzer's power-factor sign is checked on the bench.
+- Work-order PDI results are sent to the Ops dashboard (Testing/QA) when it is configured;
+  without a network they wait and are sent later.
+- Operator sign-in for PDI is Ops only: LW employee number and password, or Google in the
+  browser, exactly as on the Ops dashboard. There is no local username or password; if Ops
+  cannot be reached nobody can sign in to PDI.
+
+ALSO NEW (from 1.1.17, first released here)
+- Bundled recipe "Ruchira 48V 20A 1.2kW non-CAN" is added to Variant Recipes at start-up if no
+  variant with that name exists (saved as a DRAFT; its limits are partly assumed and must be
+  confirmed against the charger specification before use).
+- No operator login on the calibration station: the station identity is recorded instead, and
+  anyone at the station may approve firmware programming. Finished PASS/FAIL units are queued
+  for the dashboard automatically.
+- Nothing from 1.1.16 or 1.1.17 has had a supervised bench run yet.
+
+ALSO NEW (since 1.1.11)
 - Per-serial EoL report: press Generate report for a charger in History & Reports.
   One report per work-order serial; nothing is produced or sent automatically.
   Reports are queued locally and sent to the ops dashboard when it is configured
@@ -56,6 +94,24 @@ WHAT IS NEW (since 1.1.11)
   shows the last demand and the measured current.
 - Much faster with large sessions (100+ chargers).
 - Operator and station are recorded when a charger starts.
+- Settings > Dashboard: saving, testing or removing the API key no longer asks for an
+  administrator password (the key is issued by an administrator every 90 days).
+- Work order dropdown (Auto Calibration Session): pick a work order from the dashboard list
+  (open ones first, then signed-off ones for 14 days, then Past work orders) or still type
+  one. The list refreshes when the tab opens, when you press Download serials and from the
+  Refresh button; offline it shows the last list marked as old.
+- Sign off: closes a work order on the dashboard after an operator login and a confirmation
+  that shows the untested count, with an optional note. It needs the network; nothing is
+  queued offline. Signing off the same work order twice shows the first sign-off.
+- Fixed: Download serials always said "Dashboard not configured" even with the dashboard set up.
+- Variant Recipes > Import preset: fill a new variant from a preset file (JSON, or a
+  two-column CSV of field,value). The values are only a draft until you press Save variant.
+
+NEW PC (full Setup)
+Run Leanwatts-Testbench-Gen2-Setup-{version}.exe. Copy the old PC's
+CAN-Calibration\\calibration_data folder to a USB stick first and choose it in Setup under
+"Existing calibration_data folder"; recipes, operator accounts, settings and reports carry over.
+The dashboard API key is stored per Windows account and must be entered again on the new PC.
 {"- This build replaces the first 1.1.12 package, which did not include the Other number and cutoff step-down fixes." + chr(10) if base == "1.1.12" else ""}
 NOT YET VERIFIED ON THE BENCH
 The cutoff step-down fix, the Generate report and dashboard sending, and warn-only
@@ -119,6 +175,7 @@ def main(argv=None):
     parser.add_argument("--base", type=Path, required=True, help="Exact complete 1.1.11 win64 ZIP")
     parser.add_argument("--output-dir", type=Path, required=True, help="New (empty or absent) output directory")
     parser.add_argument("--source-root", type=Path, default=ROOT, help="Source tree holding leanwatts_can (default: this repo)")
+    parser.add_argument("--setup", action="store_true", help="Also build the full Setup EXE for a fresh PC")
     parser.add_argument("--compiler", type=Path, default=CSC, help="csc.exe, or a csc-compatible wrapper")
     args = parser.parse_args(argv)
 
@@ -172,6 +229,23 @@ def main(argv=None):
 
     delta = out / exe_name
     report = build_delta(args.base, full, version, delta, compiler=args.compiler, icon=icon, logo=logo)
+    if args.setup:
+        setup = out / f"Leanwatts-Testbench-Gen2-Setup-{version}.exe"
+        work = out / "setup.build"
+        work.mkdir()
+        generated = work / "CanCalibrationSetup.cs"
+        generated.write_text(render_installer((root / "tools/CanCalibrationSetup.cs").read_text(encoding="utf-8"), version,
+                             artifact(full)["sha256"], incremental=False), encoding="utf-8")
+        subprocess.run([str(args.compiler), "/nologo", "/target:winexe", "/platform:anycpu", "/optimize+",
+            "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.IO.Compression.dll",
+            "/r:System.IO.Compression.FileSystem.dll", "/r:System.Web.Extensions.dll", "/out:" + str(setup),
+            "/win32icon:" + str(icon), "/resource:" + str(full) + ",payload.zip",
+            "/resource:" + str(logo) + ",branding.png", str(generated)], cwd=root, check=True)
+        info = artifact(setup)
+        setup.with_suffix(".update.json").write_text(json.dumps(dict(schema=1, application=APPLICATION, version=version,
+            package_type="full", installer=dict(filename=setup.name, asset_name=setup.name, sha256=info["sha256"], size=info["bytes"])),
+            indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"setup": info}, indent=2), flush=True)
     update_json = delta.with_suffix(".update.json")
     exe_info = artifact(delta)
     local = out / f"Leanwatts-Testbench-Gen2-Update-{base_version}-to-{version}-local.zip"

@@ -1,0 +1,569 @@
+"""PDI facade used by the UI. No Qt imports.
+
+Usage (UI):  svc = PdiService(data_dir, load_factory=..., eic_factory=..., tool_version="1.2.0")
+             check = svc.check_instruments(load_port, eic_port)          # read-only; load input stays OFF
+             sess = svc.open_session(mode="wo", work_order="WO-S00479-1", first=1, last=100, stage="pre_potting",
+                                     operator=Operator("Name", "LW-131", "password"), worklist=worklist_dict)
+             sess.scan(akasa, oem) -> ScanResult;  sess.start_attempt(...) BLOCKS (run it on a worker thread)
+
+`data_dir` is the PDI folder itself (e.g. calibration_data/pdi): it holds pdi.sqlite and the optional akasa_logo.png.
+`load_factory(port)` / `eic_factory(port)` return objects with the PdiLoad / Eic API (see load.py, eic.py); the ports
+last given to a successful check_instruments() (or set_ports()) are what start_attempt() opens.
+A run with fake instruments (obj.simulation True) is marked simulation, graded SIMULATION, never sent to Ops.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import eic as eic_mod
+from . import exports, serials as sr
+from .cycle import PdiCycle, iso
+from .grading import grade
+from .load import LoadError
+from .recipe import DEFAULTS, Recipe, validate
+from .store import Store
+from .summary import summarise
+
+STAGES = ("pre_potting", "post_potting")
+RESULT_TO_DASH = {"PASS": "pass", "FAIL": "fail", "REVIEW": "review"}
+
+
+@dataclass
+class Operator:
+    name: str
+    employee_id: Optional[str] = None
+    method: str = "local"  # "password" | "web" | "local"
+
+    def label(self) -> str:
+        return f"{self.name} ({self.employee_id})" if self.employee_id else self.name
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "employee_id": self.employee_id, "method": self.method}
+
+
+@dataclass
+class InstrumentCheck:
+    ok: bool
+    load_ok: bool
+    eic_ok: bool
+    messages: list = field(default_factory=list)
+    load_identity: str = ""
+    eic_identity: str = ""
+
+
+@dataclass
+class ScanResult:
+    status: str  # ok|retest_needs_confirm|oem_required|oem_not_in_work_order|out_of_range|wrong_prefix
+    message: str = ""
+    akasa_serial: str = ""
+    oem_serial: Optional[str] = None
+    attempts: int = 0
+    previous_result: Optional[str] = None
+
+
+@dataclass
+class Callbacks:
+    on_phase: Callable[[str, str], None] = lambda name, state: None   # name: ocv|cv53|cv55|cutoff; state: running|done
+    on_reading: Callable[[dict], None] = lambda reading: None
+    on_prompt: Callable[[str, str], bool] = lambda kind, text: True    # "charger_on" blocks until confirmed
+    on_log: Callable[[str], None] = lambda text: None
+
+
+@dataclass
+class AttemptResult:
+    result: str
+    reasons: list
+    warnings: list
+    measurements: dict
+    simulation: bool
+    shutdown_verified: bool
+    attempt_no: int
+    attempt_id: str = ""
+    serial: str = ""
+    oem: Optional[str] = None
+    details: dict = field(default_factory=dict)
+    _payload: Optional[dict] = field(default=None, repr=False)
+
+    def to_dashboard_payload(self) -> Optional[dict]:
+        """Contract A2 body, or None for simulation / individual mode / interrupted attempts."""
+        return dict(self._payload) if self._payload else None
+
+
+def _now_iso(clock) -> str:
+    return iso(clock())
+
+
+class PdiSession:
+    def __init__(self, svc: "PdiService", row: dict):
+        self._svc = svc
+        self._row = row
+
+    # ---- identity
+    id = property(lambda s: s._row["id"])
+    mode = property(lambda s: s._row["mode"])
+    work_order = property(lambda s: s._row.get("work_order"))
+    stage = property(lambda s: s._row["stage"])
+    ended = property(lambda s: bool(s._row.get("ended_at")))
+
+    @property
+    def operator(self) -> Operator:
+        o = self._row["operator"]
+        return Operator(o.get("name", ""), o.get("employee_id"), o.get("method", "local"))
+
+    def set_operator(self, op: Operator):
+        """Change the signed-in operator for attempts from now on (e.g. after resume)."""
+        self._svc.store.update_session(self.id, operator=op.to_dict())
+        self._row["operator"] = op.to_dict()
+
+    @property
+    def range(self):
+        r = self._row
+        return None if r.get("range_first") is None else (r["range_first"], r["range_last"])
+
+    def _refresh(self):
+        self._row = self._svc.store.session(self.id)
+
+    def attempts(self) -> list:
+        return self._svc.store.attempts(self.id)
+
+    # ---- range
+    def edit_range(self, first, last):
+        if self.ended:
+            raise ValueError("The session is closed.")
+        if self.mode != "wo":
+            raise ValueError("An individual test has no range.")
+        a, b = sr.validate_range(first, last)
+        for t in self.attempts():
+            p = sr.parse(t["serial"])
+            if not (p and a <= p.n <= b):
+                raise ValueError(f"Keep already tested serial {t['serial']} inside the range.")
+        ch = list(self._row.get("changes") or [])
+        ch.append({"at": _now_iso(self._svc.clock), "from": {"first": self.range[0], "last": self.range[1]},
+                   "to": {"first": a, "last": b}})
+        self._svc.store.update_session(self.id, range_first=a, range_last=b, changes=ch)
+        self._refresh()
+
+    # ---- scanning
+    def _seed(self):
+        for t in self.attempts():
+            p = sr.parse(t["serial"])
+            if p:
+                return p
+        return None
+
+    def scan(self, akasa_serial, oem_serial=None) -> ScanResult:
+        full = sr.normalise(akasa_serial)
+        oem = sr.normalise(oem_serial) or None
+        res = lambda st, msg, **k: ScanResult(st, msg, full, oem, **k)
+        if not full:
+            return res("wrong_prefix", "Scan a serial number.")
+        if self.mode == "wo":
+            p = sr.parse(full)
+            if not p or not p.prefix:
+                return res("wrong_prefix", "Scan the full charger serial with four ending digits, with or without SB50AL.")
+            lo, hi = self.range
+            if not lo <= p.n <= hi:
+                return res("out_of_range", f"{sr.pad(p.n)} is outside {sr.pad(lo)} – {sr.pad(hi)}. Edit the range to include it.")
+            seed = self._seed()
+            if seed and (p.prefix != seed.prefix or p.suffix != seed.suffix):
+                return res("wrong_prefix", f"Wrong work-order format. Expected {seed.prefix}####{seed.suffix}. "
+                                           "Check the label or switch work orders.")
+            if not oem:
+                return res("oem_required", "Scan the OEM serial (the work-order serial) for this unit.")
+            known = sr.worklist_serials(self._row.get("worklist"))
+            if known is not None and oem not in known:
+                return res("oem_not_in_work_order", f"{oem} is not a unit of {self.work_order}.")
+        same = [t for t in self.attempts() if sr.normalise(t["serial"]) == full]
+        prev = same[-1] if same else self._svc.store.last_for_serial(full)
+        if prev:
+            where = f"Attempt {len(same) + 1} in this session" if same else "Previously tested on this PC"
+            return res("retest_needs_confirm", f"RETEST · Previous result {prev.get('result') or 'REVIEW'} · {where} · "
+                                              "Earlier results retained.", attempts=len(same), previous_result=prev.get("result"))
+        return res("ok", "Within work-order range" if self.mode == "wo" else "Ready", attempts=0)
+
+    # ---- the attempt
+    def start_attempt(self, akasa_serial, oem_serial, *, confirm_retest: bool = False, callbacks: Optional[Callbacks] = None,
+                      stop: Optional[threading.Event] = None) -> AttemptResult:
+        """BLOCKING. Run on a worker thread. Raises ValueError for a scan the operator must fix."""
+        if self.ended:
+            raise ValueError("The session is closed.")
+        sc = self.scan(akasa_serial, oem_serial)
+        if sc.status == "retest_needs_confirm":
+            if not confirm_retest:
+                raise ValueError("Retest needs confirmation. " + sc.message)
+        elif sc.status != "ok":
+            raise ValueError(sc.message)
+        return self._svc._run_attempt(self, sc, callbacks or Callbacks(), stop or threading.Event())
+
+    # ---- views
+    def rows(self) -> list:
+        atts = self.attempts()
+        count = {}
+        for a in atts:
+            k = sr.normalise(a["serial"])
+            count[k] = count.get(k, 0) + 1
+        out = []
+        for a in exports.latest_per_serial(atts):
+            m, d = a["measurements"] or {}, a["details"] or {}
+            p = sr.parse(a["serial"])
+            out.append({"id": a["id"], "serial": a["serial"], "oem": a.get("oem"), "number": p.n if p else None,
+                        "attempt_no": a["attempt_no"], "attempts": count[sr.normalise(a["serial"])], "result": a["result"],
+                        "retest": a["retest"], "previous_result": a["previous_result"], "ocv_v": m.get("ocv_v"),
+                        "cutoff_v": m.get("cutoff_v"), "peak_a": m.get("peak_a"), "v53": m.get("v53"), "v55": m.get("v55"),
+                        "efficiency_pct": m.get("efficiency_pct"), "efficiency_validated": False,
+                        "pf": (m.get("v55") or {}).get("pf"), "reasons": a["reasons"], "warnings": a["warnings"],
+                        "interrupted": a["interrupted"], "simulation": a["simulation"], "details": d,
+                        "finished_at": a["finished_at"]})
+        return out
+
+    def coverage(self) -> dict:
+        atts = self.attempts()
+        latest = exports.latest_per_serial(atts)
+        if self.mode != "wo":
+            return {"total": 0, "tested": len(latest), "pending": [], "gaps": [], "counts": _counts(latest),
+                    "extra_attempts": len(atts) - len(latest), "original_total": 0}
+        lo, hi = self.range
+        nums = {}
+        for t in latest:
+            p = sr.parse(t["serial"])
+            if p:
+                nums[p.n] = t
+        pending = sr.pending_positions(lo, hi, nums.keys())
+        io, ih = self._row.get("initial_first"), self._row.get("initial_last")
+        return {"total": hi - lo + 1, "tested": hi - lo + 1 - len(pending), "pending": [sr.pad(n) for n in pending],
+                "gaps": sr.gaps(pending), "counts": _counts(nums.values()), "extra_attempts": len(atts) - len(nums),
+                "original_total": (ih - io + 1) if io is not None else hi - lo + 1}
+
+    def pause(self):
+        """Save & exit: the session stays open."""
+        return None
+
+    def end(self) -> None:
+        if not self.ended:
+            self._svc.store.update_session(self.id, ended_at=_now_iso(self._svc.clock))
+            self._refresh()
+
+
+def _counts(latest):
+    c = {"PASS": 0, "FAIL": 0, "REVIEW": 0}
+    for a in latest:
+        c[a["result"] if a["result"] in c else "REVIEW"] += 1
+    return c
+
+
+class PdiService:
+    def __init__(self, data_dir, *, load_factory, eic_factory, clock=time.time, tool_version="",
+                 sleep=time.sleep, port_lister=None, station=None):
+        self.data_dir = Path(data_dir)
+        self.load_factory, self.eic_factory = load_factory, eic_factory
+        self.clock, self.sleep, self.tool_version, self.station = clock, sleep, tool_version, station
+        self._port_lister = port_lister
+        self.store = Store(self.data_dir / "pdi.sqlite")
+        self._ports = (None, None)
+        self._busy = threading.Lock()
+        self.store.recover_open(_now_iso(clock))
+
+    # ---- instruments
+    def find_eic_ports(self) -> list:
+        return eic_mod.find_eic_ports(self._port_lister)
+
+    def find_load_ports(self) -> list:
+        """All serial ports, Maynuo adapter (1A86:55D3) first and marked `likely`."""
+        ports = eic_mod.list_serial_ports(self._port_lister)
+        for p in ports:
+            p["likely"] = p["vid"] == 0x1A86 and p["pid"] == 0x55D3
+        return sorted(ports, key=lambda p: not p["likely"])
+
+    def set_ports(self, load_port, eic_port):
+        self._ports = (load_port, eic_port)
+
+    def instrument_ports(self):
+        return self._ports
+
+    def check_instruments(self, load_port, eic_port) -> InstrumentCheck:
+        """Read-only check; the load input stays OFF and no command is written."""
+        chk = InstrumentCheck(False, False, False)
+        if load_port and load_port == eic_port:
+            chk.messages.append("Use two different ports: one for the load and one for the analyzer.")
+            return chk
+        load = eic = None
+        try:
+            load = self.load_factory(load_port)
+            chk.load_identity = load.identify()
+            s = load.read()
+            if s.input_on:
+                chk.messages.append("Load input is ON. Switch it OFF before testing.")
+            elif abs(s.i) >= 0.05:
+                chk.messages.append("Load shows current while input is OFF.")
+            else:
+                chk.load_ok = True
+        except Exception as exc:
+            chk.messages.append(f"Load: {exc}")
+        finally:
+            _close(load)
+        try:
+            eic = self.eic_factory(eic_port)
+            a = eic.read()
+            chk.eic_identity = f"EIC analyzer · {a.ac_v:.1f} V · {a.hz:.1f} Hz"
+            chk.eic_ok = True
+        except Exception as exc:
+            chk.messages.append(f"Analyzer: {exc}")
+        finally:
+            _close(eic)
+        chk.ok = chk.load_ok and chk.eic_ok
+        if chk.ok:
+            self._ports = (load_port, eic_port)
+        return chk
+
+    # ---- recipe
+    def recipe(self) -> Recipe:
+        row = self.store.db.execute("SELECT value FROM meta WHERE key='recipe'").fetchone()
+        if not row:
+            return DEFAULTS
+        try:
+            return Recipe.from_dict(json.loads(row["value"]))
+        except ValueError:
+            return DEFAULTS
+
+    def save_recipe(self, values: dict) -> Recipe:
+        """Validate and save the station recipe (future attempts only). Raises ValueError with a clear message."""
+        merged = self.recipe().to_dict()
+        merged.update(values or {})
+        r = Recipe.from_dict(merged)
+        self.store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('recipe',?)", (json.dumps(r.to_dict()),))
+        return r
+
+    # ---- sessions
+    def list_sessions(self) -> list:
+        out = []
+        for s in self.store.sessions():
+            atts = self.store.attempts(s["id"])
+            latest = exports.latest_per_serial(atts)
+            out.append({"id": s["id"], "mode": s["mode"], "work_order": s["work_order"], "stage": s["stage"],
+                        "operator": s["operator"], "range": None if s["range_first"] is None else (s["range_first"], s["range_last"]),
+                        "created_at": s["created_at"], "ended": bool(s["ended_at"]), "attempts": len(atts),
+                        "tested": len(latest), "simulation": s["simulation"]})
+        return out
+
+    def open_session(self, *, mode, work_order=None, first=None, last=None, stage, operator: Operator, worklist=None) -> PdiSession:
+        if mode not in ("wo", "individual"):
+            raise ValueError("Choose Work order or Individual test.")
+        if stage not in STAGES:
+            raise ValueError("Choose pre-potting or post-potting.")
+        if not operator or not operator.name:
+            raise ValueError("Sign in an operator first.")
+        rf = rl = None
+        wo = None
+        if mode == "wo":
+            wo = (work_order or "").strip()
+            if not wo:
+                raise ValueError("Enter the work order.")
+            rf, rl = sr.validate_range(first, last)
+            existing = self.store.open_wo_session(wo, stage)
+            if existing:
+                raise ValueError(f"A session for {wo} ({stage.replace('_', '-')}) is already open. Resume it.")
+        sid = self._unique_id()
+        if hasattr(worklist, "to_dict"):
+            worklist = worklist.to_dict()
+        self.store.insert_session({"id": sid, "mode": mode, "work_order": wo, "stage": stage, "operator": operator.to_dict(),
+                                   "range_first": rf, "range_last": rl, "initial_first": rf, "initial_last": rl,
+                                   "changes": [], "worklist": worklist, "created_at": sid})
+        return PdiSession(self, self.store.session(sid))
+
+    def _unique_id(self) -> str:
+        t = self.clock()
+        while True:
+            sid = iso(t)
+            if not self.store.session(sid) and not self.store.attempt(sid):
+                return sid
+            t += 0.001
+
+    def resume_session(self, session_id) -> PdiSession:
+        row = self.store.session(session_id)
+        if not row:
+            raise ValueError("Session not found.")
+        if row["ended_at"]:
+            raise ValueError("That session is closed.")
+        return PdiSession(self, row)
+
+    def session_by_id(self, session_id) -> PdiSession:
+        row = self.store.session(session_id)
+        if not row:
+            raise ValueError("Session not found.")
+        return PdiSession(self, row)
+
+    def interrupted_attempts(self) -> list:
+        return [{"id": a["id"], "session_id": a["session_id"], "serial": a["serial"], "started_at": a["started_at"],
+                 "result": a["result"], "reasons": a["reasons"]} for a in self.store.interrupted()]
+
+    # ---- backup / restore
+    def export_backup(self, session_id, path):
+        s = self.store.session(session_id)
+        if not s:
+            raise ValueError("Session not found.")
+        doc = exports.backup_dict(s, self.store.attempts(session_id), self.store.readings, _now_iso(self.clock))
+        Path(path).write_text(json.dumps(doc, indent=1, allow_nan=False), encoding="utf-8")
+
+    def import_backup(self, path) -> str:
+        """Restore a LW-PDI-1 backup. Never overwrites: an existing session id with all its attempts is a no-op."""
+        try:
+            doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ValueError("Choose a session JSON from this application.") from None
+        sess, runs = exports.validate_backup(doc)
+        have = self.store.session(sess["id"])
+        if have:
+            mine = {a["id"] for a in self.store.attempts(sess["id"])}
+            if {r["id"] for r in runs} <= mine:
+                return sess["id"]
+            raise ValueError("Session already present with different attempts. Open the existing session.")
+        if sess["mode"] == "wo" and not sess.get("ended_at") and self.store.open_wo_session(sess["work_order"], sess["stage"]):
+            raise ValueError("Session already present. Open the existing session.")
+        for r in runs:
+            r.setdefault("status", "done")
+            r["session_id"] = sess["id"]
+        try:
+            self.store.import_session(sess, [dict(r) for r in runs])
+        except Exception:
+            raise ValueError("Restore cancelled. Check for an existing session or attempt. No records replaced.") from None
+        return sess["id"]
+
+    # ---- exports
+    def _logo(self) -> Optional[bytes]:
+        p = self.data_dir / "akasa_logo.png"
+        return p.read_bytes() if p.is_file() else None
+
+    def _sess_atts(self, session_id):
+        s = self.store.session(session_id)
+        if not s:
+            raise ValueError("Session not found.")
+        return s, self.store.attempts(session_id)
+
+    def export_akasa_xlsx(self, session_id, dest, dispatch_date):
+        s, a = self._sess_atts(session_id)
+        Path(dest).write_bytes(exports.akasa_workbook(s, a, dispatch_date, self._logo()))
+
+    def export_full_csv(self, session_id, dest):
+        s, a = self._sess_atts(session_id)
+        Path(dest).write_text(exports.full_csv(s, a), encoding="utf-8", newline="")
+
+    def export_range_csv(self, session_id, dest):
+        s, a = self._sess_atts(session_id)
+        Path(dest).write_text(exports.range_csv(s, a), encoding="utf-8", newline="")
+
+    # ---- the attempt runner
+    def _run_attempt(self, sess: PdiSession, sc: ScanResult, cb: Callbacks, stop: threading.Event) -> AttemptResult:
+        if not self._busy.acquire(blocking=False):
+            raise RuntimeError("Another PDI attempt is already running.")
+        try:
+            return self._run_locked(sess, sc, cb, stop)
+        finally:
+            self._busy.release()
+
+    def _run_locked(self, sess, sc, cb, stop):
+        st = self.store
+        recipe = self.recipe()
+        same = [t for t in sess.attempts() if sr.normalise(t["serial"]) == sc.akasa_serial]
+        prev = same[-1] if same else st.last_for_serial(sc.akasa_serial)
+        aid = self._unique_id()
+        started = _now_iso(self.clock)
+        st.insert_attempt({"id": aid, "session_id": sess.id, "seq": st.next_seq(), "serial": sc.akasa_serial,
+                           "oem": sc.oem_serial, "attempt_no": len(same) + 1, "retest": bool(prev),
+                           "previous_result": prev["result"] if prev else None, "previous_attempt_id": prev["id"] if prev else None,
+                           "status": "open", "recipe": recipe.snapshot(), "started_at": started,
+                           "operator": sess.operator.to_dict()})   # committed before any load command
+        counter = [0]
+        simulation = False
+        load = eic = None
+        outcome = None
+        err = ""
+
+        def safe(fn, *a, default=None):
+            try:
+                return fn(*a)
+            except Exception:
+                return default
+
+        def on_reading(row):
+            st.add_reading(aid, counter[0], row)
+            counter[0] += 1
+            safe(cb.on_reading, row)
+
+        try:
+            lp, ep = self._ports
+            try:
+                load = self.load_factory(lp)
+                eic = self.eic_factory(ep)
+            except Exception as exc:
+                err = f"Instrument error: {exc}"
+            if not err:
+                simulation = bool(getattr(load, "simulation", False) or getattr(eic, "simulation", False))
+                cyc = PdiCycle(load, eic, recipe, clock=self.clock, sleep=self.sleep, stop=stop, on_reading=on_reading,
+                               on_phase=lambda n, s: safe(cb.on_phase, n, s),
+                               on_prompt=lambda k, t: bool(safe(cb.on_prompt, k, t, default=False)),
+                               on_log=lambda t: safe(cb.on_log, t))
+                try:
+                    outcome = cyc.run()
+                except Exception as exc:  # the cycle's own finally has already switched the load OFF
+                    from .cycle import CycleOutcome
+                    outcome = CycleOutcome(status="blocked", why=f"Unexpected error: {exc.__class__.__name__}: {exc}")
+        finally:
+            _close(load)
+            _close(eic)
+        if outcome is None:
+            from .cycle import CycleOutcome
+            outcome = CycleOutcome(status="blocked", why=err)
+        for i, row in enumerate(outcome.rows):  # final rewrite carries the acceptance flags set after each reading
+            st.add_reading(aid, i, row)
+        complete = outcome.status == "complete"
+        meas, det = summarise(outcome.rows, outcome, complete)
+        pf = (meas.get("v55") or {}).get("pf")
+        v = grade(recipe=recipe, completed=complete, shutdown_verified=outcome.off, local_verified=outcome.local,
+                  ocv_v=meas["ocv_v"], cutoff_v=meas["cutoff_v"], peak_a=meas["peak_a"], last_stable_a=outcome.last_stable_a,
+                  endpoint_confirmed=bool(outcome.event) and complete, simulation=simulation,
+                  efficiency_pct=meas["efficiency_pct"], pf=pf, ac_consistent=det["pf_ok"] or meas["v55"] is None,
+                  extra_reasons=[outcome.why] if outcome.why else [])
+        if outcome.event and not outcome.why:
+            v.reasons.append(outcome.event)
+        if outcome.status == "blocked":
+            v.reasons.append("No load commands were sent")
+        shutdown_verified = bool(outcome.off and outcome.local)
+        finished = _now_iso(self.clock)
+        st.finish_attempt(aid, status="done", result=v.result, reasons=v.reasons, warnings=v.warnings, measurements=meas,
+                          details=det, simulation=simulation, shutdown_verified=shutdown_verified, finished_at=finished)
+        if simulation and not sess._row["simulation"]:
+            st.update_session(sess.id, simulation=1)
+            sess._refresh()
+        payload = None
+        if not simulation and sess.mode == "wo" and v.result in RESULT_TO_DASH:
+            payload = self._payload(sess, aid, sc, v, meas, det, recipe, started, finished, outcome, len(same) + 1, prev)
+        return AttemptResult(v.result, v.reasons, v.warnings, meas, simulation, shutdown_verified, len(same) + 1, aid,
+                             sc.akasa_serial, sc.oem_serial, det, payload)
+
+    def _payload(self, sess, aid, sc, v, meas, det, recipe, started, finished, outcome, attempt_no, prev) -> dict:
+        op = sess.operator
+        return {"client_result_id": aid, "work_order": sess.work_order, "serial": sc.oem_serial, "akasa_serial": sc.akasa_serial,
+                "stage": sess.stage, "attempt": attempt_no, "result": RESULT_TO_DASH[v.result], "operator": op.to_dict(),
+                "station": self.station, "tool_version": self.tool_version, "recorded_at": finished,
+                "measurements": {k: meas[k] for k in ("ocv_v", "v53", "v55", "cutoff_v", "peak_a", "max_power_w",
+                                                      "efficiency_pct")} | {"efficiency_validated": False},
+                "warnings": list(v.warnings), "reasons": list(v.reasons), "recipe": recipe.snapshot(),
+                "report": {"attempt_id": aid, "session_id": sess.id, "mode": sess.mode, "stage": sess.stage,
+                           "started_at": started, "finished_at": finished, "retest": bool(prev),
+                           "previous_result": prev["result"] if prev else None, "details": det,
+                           "shutdown_verified": bool(outcome.off and outcome.local), "event": outcome.event,
+                           "efficiency_note": "Efficiency unverified (PF sign not yet checked on the bench)"}}
+
+
+def _close(obj):
+    try:
+        if obj is not None:
+            obj.close()
+    except Exception:
+        pass

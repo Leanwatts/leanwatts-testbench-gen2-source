@@ -1,0 +1,132 @@
+"""The PDI tab driving the real PdiService with the engine's fake instruments (simulated clock). No port, no network."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtWidgets import QApplication
+
+from leanwatts_can import theme
+from leanwatts_can.operator_signin import SignIn
+from leanwatts_can.outbox import Outbox
+from leanwatts_can.pdi.service import Operator
+from leanwatts_can.pdi_controller import PdiController
+from leanwatts_can.pdi_page import PdiPage
+from pdi_ui_fakes import worklist_payload
+from test_pdi_support import Bench
+from test_pdi_ui_page import wait_for
+
+
+class PdiEngineIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        theme.load_fonts()
+        cls.app.setStyleSheet(theme.STYLESHEET)
+
+    def setUp(self):
+        guard = patch("serial.Serial", side_effect=AssertionError("a serial port was opened in a test"))
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.bench = Bench(Path(self.temp.name) / "pdi")
+        self.bench.svc.station = "LW-EOL-01"
+        self.outbox = Outbox(Path(self.temp.name) / "outbox_pdi")
+        self.controller = PdiController(lambda: self.bench.svc, outbox=self.outbox, station_name=lambda: "LW-EOL-01")
+        self.addCleanup(self.controller.dispose)
+        self.page = PdiPage(self.controller, lambda: None)
+        self.page.fetch_worklist = lambda ref: worklist_payload(ref, 100)
+        self.page.signin.set_sign_in(SignIn(Operator("Asha Rao", "LW-131", "password")))
+        self.page._instruments_ok = True
+        self.page.work_order.setText("WO-S00479")
+        self.page._download()
+        self.assertTrue(wait_for(self.app, lambda: self.page._worklist is not None))
+        self.page.first_spin.setValue(1)
+        self.page.last_spin.setValue(10)
+        self.page._start_session()
+
+    def charger_on(self, kind, text):
+        self.bench.loads[-1].switch_charger_on()
+        return True
+
+    def run_unit(self, akasa, oem):
+        self.page.akasa_serial.setText(akasa)
+        self.page.oem_serial.setText(oem)
+        with patch.object(PdiPage, "_ask_prompt", side_effect=self.charger_on):
+            self.page._start_attempt()
+            self.assertTrue(wait_for(self.app, lambda: not self.controller.busy, timeout=30))
+
+    def test_engine_phase_names_light_the_four_tiles_and_rows_fill_the_table(self):
+        seen = []
+        self.controller.phase.connect(lambda name, state: seen.append((name, state)))
+        self.run_unit("25A712260001SB50AL", "WO-S00479-1-001")
+        self.assertTrue({"ocv", "cv53", "cv55", "cutoff"} <= {name for name, _ in seen}, seen)
+        self.assertIn("PASS", self.page.result_banner.text())
+        self.assertEqual(self.page.table.item(0, 1).text(), "25A712260001SB50AL")
+        self.assertEqual(self.page.table.item(0, 2).text(), "WO-S00479-1-001")
+        self.assertEqual(self.page.table.item(0, 8).data(theme.STATUS_ROLE), "PASS")
+        self.assertIn("1 of 10", self.page.coverage_label.text())
+        self.assertFalse(self.page.efficiency_note.isHidden())
+        pending = self.outbox.pending_items()
+        self.assertEqual(len(pending), 1)
+        body, _ = self.outbox.load_body(pending[0])
+        self.assertEqual((body["serial"], body["akasa_serial"], body["result"], body["station"]),
+                         ("WO-S00479-1-001", "25A712260001SB50AL", "pass", "LW-EOL-01"))
+        self.assertEqual(body["operator"]["employee_id"], "LW-131")
+        self.assertIs(body["measurements"]["efficiency_validated"], False)
+        self.assertEqual(body["client_result_id"], pending[0].client_report_id)
+
+    def test_unknown_oem_serial_is_refused_before_any_load_command(self):
+        self.page.akasa_serial.setText("25A712260001SB50AL")
+        self.page.oem_serial.setText("WO-S00479-9-999")
+        self.page._start_attempt()
+        self.assertFalse(self.controller.busy)
+        self.assertIn("not a unit", self.page.scan_status.text())
+        self.assertEqual(self.bench.loads, [])
+
+    def test_save_exit_and_resume_keep_the_session_and_use_the_signed_in_operator(self):
+        self.run_unit("25A712260001SB50AL", "WO-S00479-1-001")
+        self.page._save_exit()
+        self.page.signin.set_sign_in(SignIn(Operator("Meena", "LW-200", "web")))
+        self.page.refresh_start()
+        self.page._resume()  # started by LW-131: another employee may not take it over
+        self.assertIsNone(self.controller.session)
+        self.assertIn("that person must end it", self.page.start_error.text())
+        self.page.signin.set_sign_in(SignIn(Operator("Same person", "LW-131", "web")))
+        self.page._resume()
+        self.assertEqual(self.controller.session.operator.employee_id, "LW-131")
+        self.assertEqual(self.page.table.rowCount(), 1)
+
+    def test_individual_session_runs_and_sends_nothing(self):
+        self.page._save_exit()
+        self.page._set_mode("individual")
+        self.page._start_session()
+        self.assertEqual(self.controller.session.mode, "individual")
+        self.run_unit("25A712260002SB50AL", "")
+        self.assertEqual(len(self.outbox.pending_items()), 0)
+        self.assertEqual(self.page.table.rowCount(), 1)
+
+    def test_fake_instruments_are_a_simulation_never_pass_and_never_queued(self):
+        self.bench.real = False
+        self.run_unit("25A712260001SB50AL", "WO-S00479-1-001")
+        self.assertIn("SIMULATION", self.page.result_banner.text())
+        self.assertNotIn("PASS", self.page.result_banner.text())
+        self.assertEqual(self.outbox.pending_items(), [])
+
+    def test_decline_at_the_charger_prompt_leaves_no_pass(self):
+        self.page.akasa_serial.setText("25A712260001SB50AL")
+        self.page.oem_serial.setText("WO-S00479-1-001")
+        with patch.object(PdiPage, "_ask_prompt", return_value=False):
+            self.page._start_attempt()
+            self.assertTrue(wait_for(self.app, lambda: not self.controller.busy, timeout=30))
+        self.assertNotIn("PASS", self.page.result_banner.text())
+        # The engine records the declined attempt as REVIEW (and sends it as review, which never marks a unit passed).
+        results = [self.outbox.load_body(item)[0]["result"] for item in self.outbox.pending_items()]
+        self.assertNotIn("pass", results)
+
+
+if __name__ == "__main__":
+    unittest.main()

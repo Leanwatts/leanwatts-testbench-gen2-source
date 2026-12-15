@@ -16,6 +16,7 @@ from . import theme
 from .serial_numbers import validate_serial
 from .test_programs import DEFAULT_FILENAME, ensure_programs, list_programs, load_program
 from .workspace_identity import WorkspaceIdentity
+from .current_operator import current_operator_or_none
 
 
 def _label(text="", large=False):
@@ -45,7 +46,6 @@ class TestProgramPage(QWidget):
     """
     run_requested = Signal(object)
     stop_requested = Signal()
-    sign_in_requested = Signal()
     context_changed = Signal()
     STAGES = ("Baseline open voltage", "Baseline current", "Charger parameters", "Current calibration",
               "Voltage calibration", "Open-circuit voltage", "Full current", "End-current cutoff")
@@ -86,7 +86,6 @@ class TestProgramPage(QWidget):
         self.identity = WorkspaceIdentity()
         self.variant = self.identity.variant
         self.context = self.identity.operator
-        self.identity.sign_in_requested.connect(self.sign_in_requested.emit)
         self.identity.changed.connect(self.context_changed.emit)
         header.addWidget(self.identity, 1)
         choose.body.addLayout(header)
@@ -182,7 +181,7 @@ class TestProgramPage(QWidget):
         body.addLayout(footer)
 
     def refresh_context(self, recipe=None, operator=None, busy=False, readiness=""):
-        self._recipe, self._operator = recipe, copy.deepcopy(operator)
+        self._recipe, self._operator = recipe, copy.deepcopy(operator or current_operator_or_none())
         self._external_busy = bool(busy)
         self._readiness = str(readiness or "")
         self.identity.set_operator(operator)
@@ -264,8 +263,7 @@ class TestProgramPage(QWidget):
             reason = "Test program running."
         elif locked and not reason:
             reason = "Wait for the active operation to finish."
-        reason = reason or ("Sign in with your operator ID." if not self._operator else
-                            "Choose a saved variant here." if self._recipe is None else
+        reason = reason or ("Choose a saved variant here." if self._recipe is None else
                             "Choose a test program." if not entry else entry["error"] or problem)
         self.start_button.setEnabled(not locked and not reason)
         self.start_button.setToolTip(reason or "Run the selected program with this tab's variant and operator.")
