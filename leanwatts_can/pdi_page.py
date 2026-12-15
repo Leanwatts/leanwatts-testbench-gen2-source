@@ -141,6 +141,53 @@ class RecipeDialog(QDialog):
         self.accept()
 
 
+class PdiRecipesPage(QWidget):
+    """Show the persisted PDI recipe. Both entry points use the same validated editor."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        layout = QVBoxLayout(self)
+        header = QHBoxLayout()
+        header.addWidget(caption("AKASA 57 V / 25 A", large=True), 1)
+        self.edit = QPushButton("Edit recipe")
+        self.edit.setObjectName("Primary")
+        self.edit.clicked.connect(self._edit)
+        header.addWidget(self.edit)
+        layout.addLayout(header)
+        self.note = caption()
+        layout.addWidget(self.note)
+        self.table = QTableWidget(len(RECIPE_FIELDS), 3)
+        self.table.setHorizontalHeaderLabels(["Parameter", "Saved value", "Allowed range"])
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.table, 1)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self):
+        controller = self.page.controller
+        service = controller.service
+        self.edit.setEnabled(service is not None and not controller.busy)
+        if service is None:
+            self.table.clearContents()
+            self.note.setText(controller.service_error)
+            return
+        values = service.recipe().to_dict()
+        self.note.setText("OCV  →  CV 53 V  →  CV 55 V  →  CC taper in 0.1 A steps. Changes apply to future tests.")
+        for row, (key, label, default, low, high, _) in enumerate(RECIPE_FIELDS):
+            for column, value in enumerate((label, f"{values.get(key, default):g}", f"{low:g} – {high:g}")):
+                self.table.setItem(row, column, QTableWidgetItem(value))
+
+    def _edit(self):
+        if not self.page.controller.busy:
+            self.page._edit_recipe()
+            self.refresh()
+
+
 class RangeDialog(QDialog):
     def __init__(self, first, last, parent=None, bounds=None):
         super().__init__(parent)
