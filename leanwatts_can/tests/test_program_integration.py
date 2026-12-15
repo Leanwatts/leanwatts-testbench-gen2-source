@@ -123,7 +123,7 @@ class ProgramControllerTests(unittest.TestCase):
         self.assertFalse(self.window.test_controller.busy)
         self.assertIn("Sign in", self.window.test_page.status.text())
         self.assertFalse((self.folder / "test_runs").exists())
-        self.assertEqual(self.window.tabs.count(), 8)
+        self.assertEqual(self.window.tabs.count(), 9)
 
     def test_connection_failure_exports_zip_and_does_not_create_production_pass(self):
         page = self.login()

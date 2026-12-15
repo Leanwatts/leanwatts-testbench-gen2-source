@@ -1,0 +1,1002 @@
+"""The PDI tab: AKASA 57 V / 25 A inspection with a Maynuo load and an EIC analyzer.
+
+Start screen (work order or individual test, instruments, recipe) and scan screen (four phase tiles,
+live readings, result, results table, pending serials). All measuring runs in the engine on the controller's
+worker thread; this page only shows state. Construction opens nothing.
+"""
+from __future__ import annotations
+
+import math
+from datetime import datetime
+
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtWidgets import (
+    QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
+)
+
+from . import theme
+from .operator_signin import SignedInBar
+from .pdi.recipe import FIELDS as RECIPE_FIELDS
+from .pdi_controller import PHASES, PHASE_TITLES, phase_key
+from .worklist import Worklist
+
+EFFICIENCY_NOTE = "Efficiency unverified (PF sign not yet checked on the bench)"
+STAGES = (("pre_potting", "Pre-potting"), ("post_potting", "Post-potting"))
+TABLE_COLUMNS = ("Seq", "AKASA serial", "OEM serial", "OCV V", "55 V V", "55 V A", "Cutoff V", "Peak A", "Result", "Attempts")
+MAX_PENDING_SHOWN = 30
+
+
+def caption(value="", *, large=False):
+    label = QLabel(value)
+    label.setWordWrap(True)
+    label.setMinimumWidth(0)
+    label.setObjectName("Caption")
+    if large:
+        label.setStyleSheet("font-size: 23px; font-weight: 600;")
+    return label
+
+
+def fmt(value, decimals=3, unit=""):
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return "—"
+    return f"{value:.{decimals}f}" + (" " + unit if unit else "")
+
+
+def pick(row, *keys):
+    """First present value among keys, looking in the row and in its measurements."""
+    for source in (row, row.get("measurements") if isinstance(row.get("measurements"), dict) else {}):
+        for key in keys:
+            if source.get(key) is not None:
+                return source[key]
+    return None
+
+
+def nested(row, group, key):
+    data = pick(row, group)
+    return data.get(key) if isinstance(data, dict) else None
+
+
+def verdict_key(result):
+    key = str(result or "").upper()
+    return key if key in ("PASS", "FAIL", "REVIEW", "SIMULATION") else "REVIEW"
+
+
+def segmented(*buttons):
+    frame = QFrame()
+    frame.setObjectName("Segmented")
+    row = QHBoxLayout(frame)
+    row.setContentsMargins(4, 4, 4, 4)
+    row.setSpacing(2)
+    for button in buttons:
+        button.setObjectName("SegTab")
+        button.setCheckable(True)
+        row.addWidget(button)
+    return frame
+
+
+class RecipeDialog(QDialog):
+    """Edit the test recipe. Limits and ranges come from the engine; the engine validates on save."""
+
+    def __init__(self, service, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.saved = None
+        self.setWindowTitle("Test recipe")
+        self.setMinimumWidth(460)
+        body = QVBoxLayout(self)
+        heading = QLabel("Test recipe")
+        heading.setStyleSheet("font-size: 23px; font-weight: 600;")
+        body.addWidget(heading)
+        body.addWidget(caption("Changes apply to future tests only. Each test keeps the recipe it ran with. "
+                               "The 53 V and 55 V set-points and the 0.1 A step are fixed."))
+        current = service.recipe().to_dict()
+        form = QFormLayout()
+        self.spins = {}
+        for key, label, default, low, high, step in RECIPE_FIELDS:
+            spin = QDoubleSpinBox()
+            spin.setDecimals(0 if key == "count" else 3 if step < 0.01 else 2 if step < 0.1 else 1 if step < 1 else 0)
+            spin.setRange(low, high)
+            spin.setSingleStep(step)
+            spin.setValue(float(current.get(key, default)))
+            spin.setToolTip(f"{low} to {high}; default {default}")
+            self.spins[key] = spin
+            form.addRow(f"{label}  ({low} to {high})", spin)
+        body.addLayout(form)
+        self.error = QLabel("")
+        self.error.setWordWrap(True)
+        self.error.setStyleSheet(f"color: {theme.DANGER};")
+        body.addWidget(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+                                   | QDialogButtonBox.StandardButton.RestoreDefaults)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("Primary")
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self._defaults)
+        body.addWidget(buttons)
+
+    def values(self):
+        return {key: (int(round(spin.value())) if key == "count" else round(spin.value(), 6))
+                for key, spin in self.spins.items()}
+
+    def _defaults(self):
+        for key, _label, default, *_ in RECIPE_FIELDS:
+            self.spins[key].setValue(float(default))
+
+    def _save(self):
+        try:
+            self.saved = self.service.save_recipe(self.values())
+        except ValueError as exc:
+            self.error.setText(str(exc))
+            return
+        self.accept()
+
+
+class RangeDialog(QDialog):
+    def __init__(self, first, last, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Edit range")
+        body = QVBoxLayout(self)
+        body.addWidget(caption("Last four digits of the AKASA serial that belong to this work order. "
+                               "Range changes are kept in the session history."))
+        form = QFormLayout()
+        self.first = QSpinBox()
+        self.first.setRange(1, 100)
+        self.first.setValue(first)
+        self.last = QSpinBox()
+        self.last.setRange(1, 100)
+        self.last.setValue(last)
+        form.addRow("First", self.first)
+        form.addRow("Last", self.last)
+        body.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        body.addWidget(buttons)
+
+
+class DispatchDateDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("AKASA Excel")
+        body = QVBoxLayout(self)
+        body.addWidget(caption("Enter the dispatch date for the workbook header."))
+        self.date = QDateEdit(QDate.currentDate())
+        self.date.setCalendarPopup(True)
+        self.date.setDisplayFormat("dd MMM yyyy")
+        body.addWidget(self.date)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        body.addWidget(buttons)
+
+    def value(self):
+        return self.date.date().toString("yyyy-MM-dd")
+
+
+class PdiPage(QWidget):
+    def __init__(self, controller, client_provider, local_accounts_provider, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Root")
+        self.controller = controller
+        # Injected by the app: fetch_worklist(wo_ref) -> bench API payload (raises ValueError with a plain message).
+        self.fetch_worklist = None
+        self._worklist = None
+        self._worklist_ref = ""
+        self._load_ports = []
+        self._eic_ports = []
+        self._last_result = None
+        self._instruments_ok = False  # set by a passing Check both; required before a test starts
+        self._build(client_provider, local_accounts_provider)
+        controller.phase.connect(self._on_phase)
+        controller.reading.connect(self._on_reading)
+        controller.log.connect(self._on_log)
+        controller.prompt.connect(self._on_prompt)
+        controller.attempt_finished.connect(self._on_finished)
+        controller.checked.connect(self._on_checked)
+        controller.active_changed.connect(self._on_active)
+        controller.queue_changed.connect(self._queue_status)
+        self._set_mode("wo")
+        self.stack.setCurrentIndex(0)  # the store is read on first show, not at construction
+
+    # ------------------------------------------------------------------ build
+    def _build(self, client_provider, local_accounts_provider):
+        body = QVBoxLayout(self)
+        body.setContentsMargins(0, 10, 0, 0)
+        body.setSpacing(10)
+        header = QHBoxLayout()
+        header.addWidget(caption("PDI inspection", large=True))
+        header.addStretch(1)
+        self.signin = SignedInBar(client_provider, local_accounts_provider)
+        header.addWidget(self.signin, 2)
+        body.addLayout(header)
+        self.banner = QLabel("")
+        self.banner.setWordWrap(True)
+        self.banner.setStyleSheet(theme.pill_css(theme.WARNING, 0.16, 14) + " border-radius: 14px; padding: 8px 14px;")
+        self.banner.hide()
+        body.addWidget(self.banner)
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        self.stack.addWidget(self._scroll(self._build_start()))
+        self.stack.addWidget(self._scroll(self._build_scan()))
+
+    @staticmethod
+    def _scroll(widget):
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(widget)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        return area
+
+    def _build_start(self):
+        page = QWidget()
+        page.setObjectName("Root")
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 8, 0)
+        column.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+
+        session = theme.Card("Session", "Choose what to inspect")
+        self.mode_wo = QPushButton("Work order")
+        self.mode_individual = QPushButton("Individual test")
+        self.mode_wo.clicked.connect(lambda: self._set_mode("wo"))
+        self.mode_individual.clicked.connect(lambda: self._set_mode("individual"))
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(segmented(self.mode_wo, self.mode_individual))
+        mode_row.addStretch(1)
+        session.body.addLayout(mode_row)
+        self.mode_note = caption("")
+        session.body.addWidget(self.mode_note)
+        form = QFormLayout()
+        wo_row = QHBoxLayout()
+        self.work_order = QLineEdit()
+        self.work_order.setPlaceholderText("WO-S00479")
+        self.work_order.textChanged.connect(self._work_order_edited)
+        wo_row.addWidget(self.work_order, 1)
+        self.download_button = QPushButton("Download serials")
+        self.download_button.clicked.connect(self._download)
+        wo_row.addWidget(self.download_button)
+        self.work_order_row = QWidget()
+        self.work_order_row.setLayout(wo_row)
+        wo_row.setContentsMargins(0, 0, 0, 0)
+        self.work_order_label = QLabel("Work order")
+        form.addRow(self.work_order_label, self.work_order_row)
+        range_row = QHBoxLayout()
+        self.first_spin = QSpinBox()
+        self.first_spin.setRange(1, 100)
+        self.first_spin.setValue(1)
+        self.last_spin = QSpinBox()
+        self.last_spin.setRange(1, 100)
+        self.last_spin.setValue(100)
+        range_row.addWidget(self.first_spin)
+        range_row.addWidget(QLabel("to"))
+        range_row.addWidget(self.last_spin)
+        range_row.addStretch(1)
+        form.addRow("Serial positions (last 4 digits)", range_row)
+        self.stage = QComboBox()
+        self.stage.setMinimumHeight(36)
+        for value, label in STAGES:
+            self.stage.addItem(label, value)
+        form.addRow("Potting stage", self.stage)
+        session.body.addLayout(form)
+        self.worklist_status = caption("")
+        session.body.addWidget(self.worklist_status)
+        actions = QHBoxLayout()
+        self.start_session_button = QPushButton("START SESSION")
+        self.start_session_button.setObjectName("Primary")
+        self.start_session_button.setMinimumHeight(46)
+        self.start_session_button.clicked.connect(self._start_session)
+        self.recipe_button = QPushButton("Test recipe")
+        self.recipe_button.setMinimumHeight(46)
+        self.recipe_button.clicked.connect(self._edit_recipe)
+        actions.addWidget(self.start_session_button, 2)
+        actions.addWidget(self.recipe_button, 1)
+        session.body.addLayout(actions)
+        self.start_error = QLabel("")
+        self.start_error.setWordWrap(True)
+        self.start_error.setStyleSheet(f"color: {theme.DANGER};")
+        session.body.addWidget(self.start_error)
+        top.addWidget(session, 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(10)
+        instruments = theme.Card("Instruments", "Charger off")
+        form2 = QFormLayout()
+        form2.setVerticalSpacing(10)
+        self.load_port = QComboBox()
+        self.eic_port = QComboBox()
+        for combo in (self.load_port, self.eic_port):
+            combo.setMinimumContentsLength(18)
+            combo.setMinimumHeight(36)
+        form2.addRow("Maynuo load", self.load_port)
+        form2.addRow("EIC analyzer", self.eic_port)
+        instruments.body.addLayout(form2)
+        row = QHBoxLayout()
+        self.find_eic_button = QPushButton("Find EIC")
+        self.find_eic_button.clicked.connect(self._find_eic)
+        self.pair_load_button = QPushButton("Pair load")
+        self.pair_load_button.clicked.connect(self._pair_load)
+        self.check_button = QPushButton("Check both")
+        self.check_button.clicked.connect(self._check_both)
+        for combo in (self.load_port, self.eic_port):
+            combo.currentIndexChanged.connect(self._ports_changed)
+        for button in (self.find_eic_button, self.pair_load_button, self.check_button):
+            row.addWidget(button)
+        instruments.body.addLayout(row)
+        self.instrument_status = caption("Connect both instruments with the charger off, then press Check both. "
+                                         "The check only reads; the load input stays off.")
+        instruments.body.addWidget(self.instrument_status)
+        right.addWidget(instruments)
+
+        history = theme.Card("Earlier sessions", "Saved on this station")
+        pick_row = QHBoxLayout()
+        self.resume_combo = QComboBox()
+        self.resume_combo.setMinimumContentsLength(24)
+        pick_row.addWidget(self.resume_combo, 1)
+        self.resume_button = QPushButton("Resume")
+        self.resume_button.clicked.connect(self._resume)
+        pick_row.addWidget(self.resume_button)
+        history.body.addLayout(pick_row)
+        self.import_button = QPushButton("Restore from backup")
+        self.import_button.clicked.connect(self._import_backup)
+        history.body.addWidget(self.import_button)
+        self.resume_note = caption("Resuming never starts a test. Check the charger is off, then rescan any unit you are unsure of.")
+        history.body.addWidget(self.resume_note)
+        right.addWidget(history)
+        right.addStretch(1)
+        top.addLayout(right, 2)
+        column.addLayout(top)
+        column.addStretch(1)
+        return page
+
+    def _build_scan(self):
+        page = QWidget()
+        page.setObjectName("Root")
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 8, 0)
+        column.setSpacing(10)
+
+        session = theme.Card()
+        session.body.setContentsMargins(18, 12, 18, 12)
+        session.body.setSpacing(6)
+        top = QHBoxLayout()
+        self.session_title = caption("", large=True)
+        top.addWidget(self.session_title, 1)
+        self.recipe_button_scan = QPushButton("Test recipe")
+        self.recipe_button_scan.clicked.connect(self._edit_recipe)
+        self.range_button = QPushButton("Edit range")
+        self.range_button.clicked.connect(self._edit_range)
+        self.export_button = QPushButton("Export")
+        self.export_menu = QMenu(self.export_button)
+        self.export_menu.addAction("AKASA Excel...", self._export_akasa)
+        self.export_menu.addAction("Full CSV...", lambda: self._export_full_csv())
+        self.export_menu.addAction("Range CSV...", self._export_range_csv)
+        self.export_menu.addAction("Save backup (JSON)...", self._save_backup)
+        self.export_button.setMenu(self.export_menu)
+        self.save_exit_button = QPushButton("Save && exit")
+        self.save_exit_button.setToolTip("Leave the work order open and come back later.")
+        self.save_exit_button.clicked.connect(self._save_exit)
+        self.end_button = QPushButton("End session")
+        self.end_button.clicked.connect(self._end_session)
+        for button in (self.recipe_button_scan, self.range_button, self.export_button, self.save_exit_button, self.end_button):
+            top.addWidget(button)
+        session.body.addLayout(top)
+        self.coverage_label = caption("")
+        session.body.addWidget(self.coverage_label)
+        self.coverage_bar = QProgressBar()
+        self.coverage_bar.setTextVisible(False)
+        self.coverage_bar.setMaximumHeight(8)
+        self.coverage_bar.setStyleSheet(f"QProgressBar {{ background: {theme.BORDER_CARD}; border: 0; border-radius: 3px; }} "
+                                        f"QProgressBar::chunk {{ background: {theme.ACCENT}; border-radius: 3px; }}")
+        session.body.addWidget(self.coverage_bar)
+        column.addWidget(session)
+
+        scan = theme.Card("Scan", "Switch the charger on only when asked")
+        form = QFormLayout()
+        self.akasa_serial = QLineEdit()
+        self.akasa_serial.setObjectName("SerialEdit")
+        self.akasa_serial.setPlaceholderText("Scan the AKASA serial")
+        self.akasa_serial.returnPressed.connect(self._akasa_entered)
+        self.oem_serial = QLineEdit()
+        self.oem_serial.setPlaceholderText("WO-S00479-1-001")
+        self.oem_serial.returnPressed.connect(self._start_attempt)
+        self.akasa_label = QLabel("AKASA serial")
+        self.oem_label = QLabel("OEM serial")
+        form.addRow(self.akasa_label, self.akasa_serial)
+        form.addRow(self.oem_label, self.oem_serial)
+        scan.body.addLayout(form)
+        row = QHBoxLayout()
+        self.start_button = QPushButton("START TEST")
+        self.start_button.setObjectName("StartButton")
+        self.start_button.clicked.connect(self._start_attempt)
+        self.stop_button = QPushButton("STOP")
+        self.stop_button.setObjectName("AbortButton")
+        self.stop_button.setToolTip("Stops the test, switches the load off and checks the shutdown.")
+        self.stop_button.clicked.connect(self.controller.stop)
+        self.stop_button.setEnabled(False)
+        row.addWidget(self.start_button, 2)
+        row.addWidget(self.stop_button, 1)
+        scan.body.addLayout(row)
+        self.scan_status = caption("Scan the AKASA serial, then press Start test.")
+        scan.body.addWidget(self.scan_status)
+        column.addWidget(scan)
+
+        phases = QHBoxLayout()
+        self.phase_tiles = {}
+        for key in PHASES:
+            tile = theme.Tile(PHASE_TITLES[key])
+            tile.setMinimumHeight(66)
+            tile.value.setStyleSheet("font-size: 20px;")
+            self.phase_tiles[key] = tile
+            phases.addWidget(tile, 1)
+        column.addLayout(phases)
+
+        readings = QHBoxLayout()
+        self.reading_tiles = {}
+        for key, caption_text, unit in (("v", "Load voltage", "V"), ("a", "Load current", "A"),
+                                        ("ac_v", "AC voltage", "V"), ("ac_a", "AC current", "A"),
+                                        ("pf", "Power factor", ""), ("ac_w", "Input power", "W")):
+            tile = theme.Tile(caption_text, unit)
+            tile.setMinimumHeight(66)
+            tile.value.setStyleSheet("font-size: 22px;")
+            self.reading_tiles[key] = tile
+            readings.addWidget(tile, 1)
+        column.addLayout(readings)
+
+        result = theme.Card("Result", "")
+        banner_row = QHBoxLayout()
+        self.result_banner = QLabel("No test yet")
+        self.result_banner.setObjectName("StatusText")
+        banner_row.addWidget(self.result_banner)
+        banner_row.addStretch(1)
+        self.send_status = caption("")
+        banner_row.addWidget(self.send_status)
+        result.body.addLayout(banner_row)
+        self.result_detail = caption("")
+        result.body.addWidget(self.result_detail)
+        tiles = QHBoxLayout()
+        self.result_tiles = {}
+        for key, caption_text, unit in (("ocv_v", "Open-circuit voltage", "V"), ("cutoff_v", "Cutoff voltage", "V"),
+                                        ("peak_a", "Peak current", "A"), ("max_power_w", "Max power", "W"),
+                                        ("efficiency_pct", "Efficiency", "%")):
+            tile = theme.Tile(caption_text, unit)
+            tile.value.setStyleSheet("font-size: 22px;")
+            self.result_tiles[key] = tile
+            tiles.addWidget(tile, 1)
+        result.body.addLayout(tiles)
+        self.efficiency_note = caption(EFFICIENCY_NOTE)
+        result.body.addWidget(self.efficiency_note)
+        column.addWidget(result)
+
+        results = theme.Card("This session", "Latest test per serial")
+        self.table = QTableWidget(0, len(TABLE_COLUMNS))
+        self.table.setHorizontalHeaderLabels(list(TABLE_COLUMNS))
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        for column_index in range(len(TABLE_COLUMNS)):
+            self.table.horizontalHeader().setSectionResizeMode(column_index, QHeaderView.ResizeMode.Stretch)
+        for column_index in (1, 2):
+            self.table.horizontalHeader().setSectionResizeMode(column_index, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setMinimumHeight(200)
+        theme.style_table(self.table, row_h=32, pill_columns=(8,))
+        results.body.addWidget(self.table)
+        self.pending_label = caption("")
+        results.body.addWidget(self.pending_label)
+        column.addWidget(results)
+
+        activity = theme.Card("Activity", "")
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(500)
+        self.log.setMinimumHeight(110)
+        activity.body.addWidget(self.log)
+        column.addWidget(activity)
+        column.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------ helpers
+    @property
+    def mode(self):
+        return "wo" if self.mode_wo.isChecked() else "individual"
+
+    def _set_mode(self, mode):
+        self.mode_wo.setChecked(mode == "wo")
+        self.mode_individual.setChecked(mode != "wo")
+        wo = mode == "wo"
+        for widget in (self.work_order_row, self.work_order_label):
+            widget.setVisible(wo)
+        self.worklist_status.setVisible(wo)
+        self.mode_note.setText("Results are sent to the dashboard against the work order. The OEM serial is required for each unit."
+                               if wo else "A separate history with no work order. Results stay on this station and are not sent to the dashboard.")
+
+    def _show_start(self):
+        self.stack.setCurrentIndex(0)
+        self.signin.set_locked(self.controller.busy)
+        self.refresh_start()
+
+    def _show_scan(self):
+        self.stack.setCurrentIndex(1)
+        self.signin.set_locked(True)
+        self.signin.button.setToolTip("Save & exit or end the session to change operator.")
+        session = self.controller.session
+        wo = session.mode == "wo"
+        self.oem_label.setText("OEM serial" if wo else "OEM serial (optional)")
+        self.session_title.setText(self._title(session))
+        self._reset_result()
+        self._reset_phases()
+        self.refresh_session()
+        self.akasa_serial.setFocus()
+
+    @staticmethod
+    def _title(session):
+        stage = dict(STAGES).get(session.stage, session.stage)
+        head = session.work_order if session.mode == "wo" and session.work_order else "Individual test"
+        if not session.range:
+            return f"{head} · {stage}"
+        first, last = session.range
+        return f"{head} · {stage} · {int(first):04d}–{int(last):04d}"
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.stack.currentIndex() == 0:
+            self.refresh_start()
+
+    def set_banner(self, text):
+        self.banner.setText(text)
+        self.banner.setVisible(bool(text))
+
+    def refresh_start(self):
+        """Saved sessions and any attempt that was open when the app last closed. Reads only."""
+        service = self.controller.service
+        if service is None:
+            self.set_banner("The PDI records could not be opened: " + self.controller.service_error)
+            self.start_session_button.setEnabled(False)
+            return
+        self.start_session_button.setEnabled(True)
+        try:
+            sessions = service.list_sessions()
+            interrupted = service.interrupted_attempts()
+        except Exception as exc:
+            self.set_banner("The PDI records could not be read: " + str(exc))
+            return
+        self.resume_combo.clear()
+        for item in sessions:
+            if item.get("ended"):
+                continue  # a closed session is read through exports and backups, not resumed
+            head = item.get("work_order") if item.get("mode") == "wo" else "Individual test"
+            stage = dict(STAGES).get(item.get("stage"), item.get("stage") or "")
+            when = str(item.get("created_at") or "")[:16].replace("T", " ")
+            count = f"{item.get('tested', 0)} tested"
+            self.resume_combo.addItem(" · ".join(part for part in (head, stage, count, when) if part), item.get("id"))
+        self.resume_button.setEnabled(self.resume_combo.count() > 0)
+        if self.resume_combo.count() == 0:
+            self.resume_combo.addItem("No saved sessions")
+        self.set_banner(f"{len(interrupted)} test(s) were open when the app last closed and are marked REVIEW. "
+                        "Check the charger is off and retest those serials." if interrupted else "")
+
+    def _reset_result(self):
+        self.result_banner.setText("No test yet")
+        self.result_banner.setStyleSheet("")
+        self.result_detail.setText("")
+        self.send_status.setText("")
+        for tile in self.result_tiles.values():
+            tile.set("—")
+        self.efficiency_note.setVisible(False)
+
+    def _reset_phases(self):
+        for key in PHASES:
+            self._set_phase(key, "WAITING")
+        for tile in self.reading_tiles.values():
+            tile.set("—")
+
+    def _set_phase(self, key, state):
+        state = str(state).upper()
+        mapped = {"RUN": "RUNNING", "ACTIVE": "RUNNING", "START": "RUNNING", "STARTED": "RUNNING", "OK": "PASS", "DONE": "PASS",
+                  "PASSED": "PASS", "FAILED": "FAIL", "ERROR": "ERROR", "PENDING": "WAITING", "IDLE": "WAITING"}.get(state, state)
+        if mapped not in theme.STATUS:
+            mapped = "INFO"
+        tile = self.phase_tiles[key]
+        tile.set(theme.status_text(mapped))
+        tile.value.setStyleSheet(f"font-size: 20px; color: {theme.status_color(mapped).name()};")
+
+    # ------------------------------------------------------------------ start screen actions
+    def _work_order_edited(self):
+        if self._worklist and self.work_order.text().strip().upper() != self._worklist_ref:
+            self._worklist = None
+            self.worklist_status.setText("Work order changed. Download its serials again.")
+
+    def _download(self):
+        reference = self.work_order.text().strip()
+        if not reference:
+            self.worklist_status.setText("Enter a work order number first.")
+            return
+        if self.fetch_worklist is None:
+            self.worklist_status.setText("Set up the dashboard in Settings first.")
+            return
+        try:
+            payload = self.fetch_worklist(reference)
+            self._worklist = Worklist.from_contract(payload)
+        except ValueError as exc:
+            self._worklist = None
+            self.worklist_status.setText(str(exc))
+            return
+        self._worklist_ref = self.work_order.text().strip().upper()
+        count = len(self._worklist.serials)
+        self.work_order.setText(self._worklist.wo_number)
+        self._worklist_ref = self._worklist.wo_number
+        self.worklist_status.setText(f"{count} serial numbers downloaded for {self._worklist.wo_number}.")
+
+    def _find_eic(self):
+        service = self.controller.service
+        if service is None:
+            return
+        try:
+            self._eic_ports = list(service.find_eic_ports())
+        except Exception as exc:
+            self.instrument_status.setText("Could not list the ports: " + str(exc))
+            return
+        self._fill_ports(self.eic_port, self._eic_ports)
+        self.instrument_status.setText(f"{len(self._eic_ports)} EIC adapter(s) found." if self._eic_ports else
+                                       "No EIC analyzer found. Windows must list a COM port under Ports (COM & LPT); "
+                                       "a USB converter entry alone is not enough.")
+
+    def _pair_load(self):
+        service = self.controller.service
+        if service is None:
+            return
+        try:
+            self._load_ports = list(service.find_load_ports())
+        except Exception as exc:
+            self.instrument_status.setText("Could not list the ports: " + str(exc))
+            return
+        self._fill_ports(self.load_port, self._load_ports)
+        self.instrument_status.setText(f"{len(self._load_ports)} Maynuo load port(s) found." if self._load_ports else
+                                       "No Maynuo load found. Check the USB cable and the port in Windows.")
+
+    @staticmethod
+    def _fill_ports(combo, ports):
+        combo.clear()
+        for item in ports:
+            port = str(item.get("port") or item.get("device") or "")
+            detail = str(item.get("description") or item.get("name") or "")
+            combo.addItem((port + "  " + detail).strip(), port)
+        if combo.count() == 0:
+            combo.addItem("None found", "")
+
+    def _ports_changed(self, *_):
+        self._instruments_ok = False
+
+    def _check_both(self):
+        load, eic = self.load_port.currentData(), self.eic_port.currentData()
+        if not load or not eic:
+            self.instrument_status.setText("Press Find EIC and Pair load first, and pick one port for each instrument.")
+            return
+        if load == eic:
+            self.instrument_status.setText("The load and the analyzer must be on different ports.")
+            return
+        self.instrument_status.setText("Checking both instruments (read only)...")
+        self.controller.check_instruments(load, eic)
+
+    def _on_checked(self, check, error):
+        self._instruments_ok = bool(check is not None and check.ok)
+        if check is None:
+            self.instrument_status.setText("Check failed: " + error)
+            return
+        lines = [f"Maynuo load: {'OK' if check.load_ok else 'NOT OK'} {check.load_identity}".strip(),
+                 f"EIC analyzer: {'OK' if check.eic_ok else 'NOT OK'} {check.eic_identity}".strip()]
+        lines += [str(message) for message in check.messages]
+        self.instrument_status.setText("\n".join(lines))
+
+    def _edit_recipe(self):
+        service = self.controller.service
+        if service is None:
+            return
+        RecipeDialog(service, self).exec()
+
+    def _start_session(self):
+        self.start_error.clear()
+        if self.signin.operator is None and not self.signin.ask():
+            self.start_error.setText("Sign in to start a session.")
+            return
+        mode = self.mode
+        reference = self.work_order.text().strip().upper() if mode == "wo" else None
+        worklist = None
+        if mode == "wo":
+            if not reference:
+                self.start_error.setText("Enter the work order number.")
+                return
+            if self._worklist is None or self._worklist.wo_number != reference:
+                self.start_error.setText("Download this work order's serials first, so each OEM serial can be checked.")
+                return
+            worklist = self._worklist.to_dict()
+        first, last = self.first_spin.value(), self.last_spin.value()
+        if first > last:
+            self.start_error.setText("The first position must not be above the last.")
+            return
+        try:
+            self.controller.open_session(mode=mode, work_order=reference, first=first, last=last,
+                                         stage=self.stage.currentData(), operator=self.signin.operator, worklist=worklist)
+        except ValueError as exc:
+            self.start_error.setText(str(exc))
+            return
+        self._show_scan()
+
+    def _resume(self):
+        self.start_error.clear()
+        session_id = self.resume_combo.currentData()
+        if not session_id:
+            return
+        if self.signin.operator is None and not self.signin.ask():
+            self.start_error.setText("Sign in to resume a session.")
+            return
+        self.controller.operator = self.signin.operator
+        try:
+            self.controller.resume_session(session_id)
+        except ValueError as exc:
+            self.start_error.setText(str(exc))
+            return
+        self._show_scan()
+
+    def _import_backup(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Restore from backup", "", "PDI backup (*.json)")
+        if not path:
+            return
+        try:
+            self.controller.service.import_backup(path)
+        except Exception as exc:
+            self.start_error.setText("Restore failed: " + str(exc))
+            return
+        self.start_error.clear()
+        self.refresh_start()
+        self.set_banner("Backup restored. It appears in Earlier sessions.")
+
+    # ------------------------------------------------------------------ scan screen
+    def refresh_session(self):
+        session = self.controller.session
+        if session is None:
+            return
+        self.session_title.setText(self._title(session))
+        coverage = session.coverage()
+        total, tested = int(coverage.get("total", 0)), int(coverage.get("tested", 0))
+        individual = session.mode != "wo"
+        self.coverage_label.setText(f"{tested} serial numbers tested" if individual else f"{tested} of {total} serial positions tested")
+        self.coverage_bar.setVisible(not individual)
+        self.coverage_bar.setRange(0, max(total, 1))
+        self.coverage_bar.setValue(tested)
+        self.range_button.setVisible(not individual)
+        pending = [str(item) for item in coverage.get("pending", [])]
+        shown = ", ".join(pending[:MAX_PENDING_SHOWN]) + (f" and {len(pending) - MAX_PENDING_SHOWN} more" if len(pending) > MAX_PENDING_SHOWN else "")
+        self.pending_label.setText(f"Pending ({len(pending)}): {shown}" if pending else
+                                   "" if individual else "No pending positions.")
+        rows = session.rows()
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            result = verdict_key(row.get("result"))
+            values = (pick(row, "number", "seq", "sequence"), pick(row, "akasa_serial", "serial"), pick(row, "oem", "oem_serial"),
+                      fmt(pick(row, "ocv_v")), fmt(nested(row, "v55", "v")), fmt(nested(row, "v55", "a")),
+                      fmt(pick(row, "cutoff_v")), fmt(pick(row, "peak_a"), 2), theme.status_text(result),
+                      pick(row, "attempts", "attempt_count"))
+            for column, value in enumerate(values):
+                item = QTableWidgetItem("—" if value is None else str(value))
+                if column == 8:
+                    item.setData(theme.STATUS_ROLE, result)
+                self.table.setItem(index, column, item)
+        self._queue_status()
+
+    def _queue_status(self):
+        session = self.controller.session
+        if session is None or session.mode != "wo":
+            self.send_status.setText("")
+            return
+        queued, dead = self.controller.queued_count(), self.controller.dead_count()
+        text = f"{queued} waiting to send to the dashboard" if queued else "Dashboard up to date"
+        if dead:
+            text += f" · {dead} refused (see Settings > Dashboard)"
+        self.send_status.setText(text)
+
+    def _akasa_entered(self):
+        if self.oem_serial.isEnabled() and not self.oem_serial.text().strip() and self.controller.session.mode == "wo":
+            self.oem_serial.setFocus()
+        else:
+            self._start_attempt()
+
+    def _start_attempt(self):
+        if self.controller.busy:
+            return
+        session = self.controller.session
+        akasa = self.akasa_serial.text().strip().upper()
+        oem = self.oem_serial.text().strip().upper() or None
+        if not akasa:
+            self.scan_status.setText("Scan the AKASA serial first.")
+            self.akasa_serial.setFocus()
+            return
+        if not self._instruments_ok:
+            self.scan_status.setText("Check both instruments first (Start screen: Find EIC, Pair load, Check both).")
+            return
+        scan = session.scan(akasa, oem)
+        confirm = False
+        if scan.status == "retest_needs_confirm":
+            answer = QMessageBox.question(self, "Test again?", (scan.message or f"{akasa} was already tested.")
+                                          + "\n\nTest it again? Every earlier attempt is kept.")
+            if answer != QMessageBox.StandardButton.Yes:
+                self.scan_status.setText("Retest cancelled.")
+                return
+            confirm = True
+        elif scan.status == "oem_required":
+            self.scan_status.setText(scan.message or "Enter the OEM serial (the Leanwatts work-order serial).")
+            self.oem_serial.setFocus()
+            return
+        elif scan.status != "ok":
+            self.scan_status.setText(scan.message or scan.status)
+            return
+        self._reset_result()
+        self._reset_phases()
+        error = self.controller.start_attempt(akasa, oem, confirm_retest=confirm)
+        if error:
+            self.scan_status.setText(error)
+            return
+        self.scan_status.setText("Test running. Keep the charger off until asked.")
+
+    def _on_active(self, active):
+        in_scan = self.stack.currentIndex() == 1
+        self.stop_button.setEnabled(active and in_scan)
+        for widget in (self.start_button, self.akasa_serial, self.oem_serial, self.range_button, self.export_button,
+                       self.save_exit_button, self.end_button, self.recipe_button_scan):
+            widget.setEnabled(not active)
+        for widget in (self.start_session_button, self.resume_button, self.import_button, self.recipe_button,
+                       self.find_eic_button, self.pair_load_button, self.check_button, self.download_button):
+            widget.setEnabled(not active)
+        if not active and self.stack.currentIndex() == 0:
+            self.signin.set_locked(False)
+
+    def _on_phase(self, name, state):
+        key = phase_key(name)
+        if key:
+            self._set_phase(key, state)
+
+    def _on_reading(self, values):
+        def number(*keys):
+            for key in keys:
+                value = values.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                    return value
+            return None
+        volts, amps = number("v", "load_v", "volts"), number("a", "i", "load_a")
+        ac_v, ac_a, pf = number("ac_v", "ac"), number("ac_a", "amps"), number("pf")
+        watts = number("ac_w", "input", "watts")
+        if watts is None and None not in (ac_v, ac_a, pf):
+            watts = ac_v * ac_a * abs(pf)
+        for key, value, decimals in (("v", volts, 3), ("a", amps, 3), ("ac_v", ac_v, 1), ("ac_a", ac_a, 3), ("pf", pf, 3), ("ac_w", watts, 0)):
+            self.reading_tiles[key].set(fmt(value, decimals) if value is not None else "—")
+
+    def _on_log(self, text):
+        self.log.appendPlainText(datetime.now().strftime("%H:%M:%S  ") + text)
+
+    def _on_prompt(self, kind, text):
+        self.controller.answer_prompt(self._ask_prompt(kind, text))
+
+    def _ask_prompt(self, kind, text):
+        """Modal; the worker thread waits for the answer. Overridden in tests."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Switch the charger on")
+        box.setText(text or "Switch the charger on now.")
+        box.setInformativeText("Press the button only after the charger is on. Press Cancel to stop the test.")
+        proceed = box.addButton("Charger is on", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancel test", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is proceed
+
+    def _on_finished(self, result, error):
+        self.stop_button.setEnabled(False)
+        if result is None:
+            self.result_banner.setText("Test did not complete")
+            self.result_detail.setText(error or "The test stopped unexpectedly. Check the charger and the load input are off.")
+            self.scan_status.setText("Check the charger is off before the next unit.")
+            self.refresh_session()
+            return
+        key = "SIMULATION" if result.simulation else verdict_key(result.result)  # a simulation is never shown as a pass
+        colour = theme.status_color(key).name()
+        self.result_banner.setText(f"{theme.status_text(key)}  ·  attempt {result.attempt_no}")
+        self.result_banner.setStyleSheet(f"color: {colour};")
+        lines = list(result.reasons) + [f"Warning: {item}" for item in result.warnings]
+        if not result.shutdown_verified:
+            lines.append("Shutdown was not verified. Switch the charger off and check the station before continuing.")
+        if result.simulation:
+            lines.append("Simulation: this run used fake instruments and is not a result.")
+        self.result_detail.setText("\n".join(str(item) for item in lines))
+        measurements = result.measurements or {}
+        for key_name, tile in self.result_tiles.items():
+            decimals = 1 if key_name == "efficiency_pct" else 0 if key_name == "max_power_w" else 3
+            tile.set(fmt(measurements.get(key_name), decimals))
+        self.efficiency_note.setVisible(measurements.get("efficiency_pct") is not None)
+        self.akasa_serial.clear()
+        self.oem_serial.clear()
+        self.scan_status.setText("Verify the shutdown message, switch the charger off, then scan the next unit.")
+        self.akasa_serial.setFocus()
+        self.refresh_session()
+
+    # ------------------------------------------------------------------ session actions
+    def _save_exit(self):
+        if self.controller.busy:
+            return
+        self.controller.pause_session()
+        self.set_banner("Session saved. Resume it from Earlier sessions.")
+        self._show_start()
+        self.set_banner("Session saved. Resume it from Earlier sessions.")
+
+    def _end_session(self):
+        if self.controller.busy:
+            return
+        session = self.controller.session
+        answer = QMessageBox.question(self, "End session", f"End {self._title(session)}?\n\nThe work order is closed. "
+                                      "You will be asked where to save the full CSV.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        session_id = session.id
+        self.controller.end_session()
+        self._show_start()
+        self._export_full_csv(session_id=session_id)
+
+    def _edit_range(self):
+        session = self.controller.session
+        if session is None or self.controller.busy:
+            return
+        dialog = RangeDialog(int(session.range[0]), int(session.range[1]), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            session.edit_range(dialog.first.value(), dialog.last.value())
+        except ValueError as exc:
+            self.scan_status.setText(str(exc))
+            return
+        self.refresh_session()
+
+    def _save_path(self, title, name, pattern):
+        path, _ = QFileDialog.getSaveFileName(self, title, name, pattern)
+        return path
+
+    def _session_id(self):
+        session = self.controller.session
+        return session.id if session is not None else None
+
+    def _export(self, what, name, pattern, call, session_id=None):
+        session_id = session_id or self._session_id()
+        if session_id is None:
+            return
+        path = self._save_path(what, name, pattern)
+        if not path:
+            return
+        try:
+            call(session_id, path)
+        except Exception as exc:
+            self.scan_status.setText(f"{what} failed: {exc}")
+            self.set_banner(f"{what} failed: {exc}")
+            return
+        self.scan_status.setText(f"{what} saved to {path}")
+        self.set_banner(f"{what} saved to {path}")
+
+    def _export_akasa(self):
+        dialog = DispatchDateDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        stamp = dialog.value()
+        self._export("AKASA Excel", f"AKASA_PDI_{stamp}.xlsx", "Excel workbook (*.xlsx)",
+                     lambda sid, path: self.controller.service.export_akasa_xlsx(sid, path, stamp))
+
+    def _export_full_csv(self, *, session_id=None):
+        self._export("Full CSV", "pdi_full.csv", "CSV (*.csv)",
+                     lambda sid, path: self.controller.service.export_full_csv(sid, path), session_id)
+
+    def _export_range_csv(self):
+        self._export("Range CSV", "pdi_range.csv", "CSV (*.csv)",
+                     lambda sid, path: self.controller.service.export_range_csv(sid, path))
+
+    def _save_backup(self):
+        self._export("Backup", "pdi_backup.json", "PDI backup (*.json)",
+                     lambda sid, path: self.controller.service.export_backup(sid, path))
+
+    def dispose(self):
+        self.controller.dispose()
