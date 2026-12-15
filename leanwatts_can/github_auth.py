@@ -9,9 +9,9 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from . import update_credentials
+from . import update_credentials, tls
 
 CHANNEL_FILE = Path(__file__).with_name("release_channel.json")
 DEVICE_ENDPOINT = "https://github.com/login/device/code"
@@ -83,7 +83,7 @@ def _request_json(url, fields=None, *, token=None):
         headers["X-GitHub-Api-Version"] = "2026-03-10"
     request = Request(url, data=data, headers=headers)
     try:
-        with build_opener(_NoRedirects()).open(request, timeout=10) as response:
+        with build_opener(_NoRedirects(), HTTPSHandler(context=tls.context())).open(request, timeout=10) as response:
             if response.geturl() != url:
                 raise RuntimeError("GitHub sign-in returned an unexpected destination.")
             body = response.read(65537)

@@ -14,9 +14,9 @@ import socket
 import ssl
 from urllib.parse import quote, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from . import update_credentials, github_auth
+from . import update_credentials, github_auth, tls
 from .version import VERSION, APPLICATION_ID
 
 
@@ -74,7 +74,7 @@ def _open(url, *, token=None, accept="application/json, application/octet-stream
         headers.update(Authorization="Bearer " + token, **{"X-GitHub-Api-Version": "2026-03-10"})
     request = Request(url, headers=headers)
     try:
-        response = build_opener(HTTPSRedirects()).open(request, timeout=10)
+        response = build_opener(HTTPSRedirects(), HTTPSHandler(context=tls.context())).open(request, timeout=10)
     except HTTPError as exc:
         # Do not copy request headers, response bodies or signed URLs into logs.
         if token is not None and exc.code in (401, 403, 404):
