@@ -45,7 +45,9 @@ class MaynuoPdiLoad:
     """PDI view of maynuo.MaynuoLoad. Construction does no I/O; open happens in identify()."""
     simulation = False
 
-    def __init__(self, load: "maynuo.MaynuoLoad", *, cc_mode_code: int = 1, cv_mode_code: int = 2):
+    # 0x3B01 / 0x3B02 are the codes the load reports at 0x0B04 (bench-verified, same as Load Setup); 1 / 2 are only the
+    # command codes, and commissioning with them makes the mode read back UNKNOWN.
+    def __init__(self, load: "maynuo.MaynuoLoad", *, cc_mode_code: int = 0x3B01, cv_mode_code: int = 0x3B02):
         self._m, self._cc, self._cv = load, cc_mode_code, cv_mode_code
 
     @classmethod
