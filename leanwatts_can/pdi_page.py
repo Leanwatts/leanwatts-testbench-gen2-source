@@ -31,7 +31,7 @@ from .worklist import Worklist
 WORK_ORDER_TEXT = re.compile(r"WO-S[0-9]{5}", re.IGNORECASE)
 AUTO_LOAD_MS = 450  # wait for the operator to stop typing before asking Ops for the serials
 
-EFFICIENCY_NOTE = "Efficiency unverified (PF sign not yet checked on the bench)"
+EFFICIENCY_NOTE = "PF = AC W / (V × A) · Efficiency uses measured AC watts"
 STAGES = (("pre_potting", "Pre-potting"), ("post_potting", "Post-potting"))
 TABLE_COLUMNS = ("Seq", "AKASA serial", "OEM serial", "OCV V", "55 V V", "55 V A", "Cutoff V", "Peak A", "Result", "Attempts")
 MAX_PENDING_SHOWN = 30
@@ -1286,10 +1286,10 @@ class PdiPage(QWidget):
                     return value
             return None
         volts, amps = number("v", "load_v", "volts"), number("a", "i", "load_a")
-        ac_v, ac_a, pf = number("ac_v", "ac"), number("ac_a", "amps"), number("pf")
+        from .pdi.summary import power_factor
+        ac_v, ac_a = number("ac_v", "ac"), number("ac_a", "amps")
         watts = number("ac_w", "input", "watts")
-        if watts is None and None not in (ac_v, ac_a, pf):
-            watts = ac_v * ac_a * abs(pf)
+        pf = power_factor(ac_v, ac_a, watts)
         for key, value, decimals in (("v", volts, 3), ("a", amps, 3), ("ac_v", ac_v, 1), ("ac_a", ac_a, 3), ("pf", pf, 3), ("ac_w", watts, 0)):
             self.reading_tiles[key].set(fmt(value, decimals) if value is not None else "—")
 

@@ -97,13 +97,18 @@ def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optio
         c.append(fcell(f"F{j}", 6, f'IF(COUNT(D{j}:E{j})=2,D{j}*E{j},"")', fval))
         c.append(numc(f"G{j}", 5, v["ac"]))
         c.append(numc(f"H{j}", 5, v["amps"]))
-        c.append(numc(f"I{j}", 5, v["pf"]))
-        jv = None
-        if v["pf_ok"]:
-            jv = v["ac"] * v["amps"] * abs(v["pf"])
-            c.append(fcell(f"J{j}", 6, f'IF(AND(COUNT(G{j}:I{j})=3,G{j}>0,H{j}>0,ABS(I{j})>0,ABS(I{j})<=1),G{j}*H{j}*ABS(I{j}),"")', jv))
-        else:
-            c.append(f'<c r="J{j}" s="6"/>')
+        if "analyzer_pf55" in d:
+            jv = d.get("ac_w55") if v["pf_ok"] else None
+            c.append(fcell(f"I{j}", 5, f'IF(AND(COUNT(G{j}:H{j},J{j})=3,G{j}>0,H{j}>0,J{j}>0,J{j}<=G{j}*H{j}),J{j}/(G{j}*H{j}),"")', v["pf"] if jv else None))
+            c.append(numc(f"J{j}", 6, jv))
+        else:  # preserve the original calculation for historical records
+            c.append(numc(f"I{j}", 5, v["pf"]))
+            jv = None
+            if v["pf_ok"]:
+                jv = v["ac"] * v["amps"] * abs(v["pf"])
+                c.append(fcell(f"J{j}", 6, f'IF(AND(COUNT(G{j}:I{j})=3,G{j}>0,H{j}>0,ABS(I{j})>0,ABS(I{j})<=1),G{j}*H{j}*ABS(I{j}),"")', jv))
+            else:
+                c.append(f'<c r="J{j}" s="6"/>')
         kv = fval / jv * 100 if fval is not None and jv else None
         c.append(fcell(f"K{j}", 6, f'IF(AND(ISNUMBER(F{j}),ISNUMBER(J{j}),J{j}>0),F{j}/J{j}*100,"")', kv))
         c.append(numc(f"L{j}", 5, v["ocv"]))
@@ -206,7 +211,7 @@ FULL_HEADERS = ["Work order", "Stage", "Operator", "Session UTC", "Serial", "OEM
                 "55 V EIC DC A", "Peak taper V", "Zero current V", "Last loaded V", "Last stable mean A",
                 "Zero observed at setting A", "Taper endpoint", "55 V validated measured efficiency %", "Measured peak W",
                 "55 V PF-adjusted AC W", "Last stable setting A", "Recipe settings", "Cutoff source", "Simulation",
-                "Warnings", "Attempt ID"]
+                "Warnings", "Attempt ID", "53 V analyzer PF", "55 V analyzer PF"]
 
 
 def full_csv(session: dict, attempts: list) -> str:
@@ -229,7 +234,7 @@ def full_csv(session: dict, attempts: list) -> str:
                     d.get("zero_v"), d.get("last_loaded_v"), d.get("last_stable_a"), d.get("cutoff_set_a"), d.get("endpoint"),
                     d.get("measured_eff55_pct"), d.get("measured_peak_w"), d.get("calculated_ac_w55"), d.get("last_set_a"),
                     json.dumps(rec, sort_keys=True), d.get("cutoff_source"), "YES" if a.get("simulation") else "",
-                    "; ".join(a.get("warnings") or []), a["id"]])
+                    "; ".join(a.get("warnings") or []), a["id"], d.get("analyzer_pf53"), d.get("analyzer_pf55")])
     return _csv(out)
 
 

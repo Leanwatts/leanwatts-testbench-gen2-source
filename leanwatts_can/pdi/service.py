@@ -576,7 +576,7 @@ class PdiService:
             st.add_reading(aid, i, row)
         complete = outcome.status == "complete"
         meas, det = summarise(outcome.rows, outcome, complete)
-        pf = (meas.get("v55") or {}).get("pf")
+        pf = det.get("analyzer_pf55")  # retain sign warning for the raw analyzer register
         v = grade(recipe=recipe, completed=complete, shutdown_verified=outcome.off, local_verified=outcome.local,
                   ocv_v=meas["ocv_v"], cutoff_v=meas["cutoff_v"], peak_a=meas["peak_a"], last_stable_a=outcome.last_stable_a,
                   endpoint_confirmed=bool(outcome.event) and complete, simulation=simulation,
@@ -612,7 +612,7 @@ class PdiService:
                            "started_at": started, "finished_at": finished, "retest": bool(prev),
                            "previous_result": prev["result"] if prev else None, "details": det,
                            "shutdown_verified": bool(outcome.off and outcome.local), "event": outcome.event,
-                           "efficiency_note": "Efficiency unverified (PF sign not yet checked on the bench)"}}
+                           "efficiency_note": "Calculated PF from measured AC watts and RMS volts and amps"}}
 
 
 def _close(obj):
