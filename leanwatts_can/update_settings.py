@@ -18,11 +18,10 @@ class UpdateSettingsPage(QWidget):
     install_started = Signal()
 
     def __init__(self, data_dir, *, busy_check=lambda: False,
-                 current_version=updater.CURRENT_VERSION, can_configure=lambda: True):
+                 current_version=updater.CURRENT_VERSION):
         super().__init__()
         self.data_dir = Path(data_dir)
         self.busy_check = busy_check
-        self.can_configure = can_configure
         self.current_version = current_version
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="software-updates")
         self._future = None
@@ -176,8 +175,6 @@ class UpdateSettingsPage(QWidget):
     def _connect(self):
         if self.busy_check() or self._future is not None or self._auth_flow is not None or self._connection.get("status") == "public" or not github_auth.configured():
             return
-        if not self.can_configure():
-            return
         self._release = self._downloaded = None
         self._auth_cancel = Event()
         self._action = "auth_begin"
@@ -189,7 +186,7 @@ class UpdateSettingsPage(QWidget):
         self._controls()
 
     def _disconnect(self):
-        if self.busy_check() or self._future is not None or self._auth_flow is not None or self._connection.get("status") not in ("connected", "expired", "error") or not self.can_configure():
+        if self.busy_check() or self._future is not None or self._auth_flow is not None or self._connection.get("status") not in ("connected", "expired", "error"):
             return
         try:
             github_auth.sign_out(self.data_dir)
@@ -244,8 +241,6 @@ class UpdateSettingsPage(QWidget):
 
     def _install(self):
         if self.busy_check() or self._future is not None or self._auth_flow is not None or not self._release or not self._downloaded:
-            return
-        if not self.can_configure():
             return
         message = "Close this application and install version " + self._release["version"] + "? Saved recipes and session reports are retained."
         if self._release.get("source") == "local" and not self._release["available"]:

@@ -1,0 +1,37 @@
+[
+  {
+    "recipe": {
+      "name": "Ruchira 48V 20A 1.2kW non-CAN",
+      "cc_current": 20.0,
+      "end_voltage": 58.4,
+      "end_current": 1.0,
+      "current_tolerance": 0.1,
+      "voltage_tolerance": 0.1,
+      "end_current_tolerance": 0.1,
+      "current_cal_load_voltage": 47.888,
+      "voltage_cal_load_current": 1.0,
+      "max_voltage": 60.0,
+      "max_current": 22.0,
+      "max_power": 1320.0,
+      "device_settings": {},
+      "programmed_cc_current": null,
+      "programmed_end_voltage": null,
+      "programmed_end_current": null,
+      "cc_test_load_voltage": 48.888,
+      "voltage_test_load_current": 2.0,
+      "termination_test": {
+        "enabled": true,
+        "start_current": 5.0,
+        "minimum_current": 0.1,
+        "step_current": 0.1,
+        "dwell_seconds": 3.0,
+        "off_voltage": 5.0,
+        "off_current": 0.05,
+        "confirm_seconds": 3.0,
+        "max_seconds": 280.0
+      },
+      "test_plan": {}
+    },
+    "revision": 1
+  }
+]

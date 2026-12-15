@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtWidgets import QApplication
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can.gui import CalibrationWindow
 from leanwatts_can.recipe_page import atomic_json, RAMP_DEFAULTS
 from leanwatts_can.core import Recipe
@@ -46,18 +47,26 @@ class SessionUIIntegration(unittest.TestCase):
         self.load_guard.stop(); self.can_guard.stop()
         self.tmp.cleanup()
 
-    def test_login_required_and_no_account_fabricated(self):
+    def test_no_session_until_started_then_starts_with_the_fixed_identity(self):
         page = self.window.operator_page
         page.serial.setText("WO-S00430-1-001")
         page.start()
         self.assertFalse(page.busy)
         self.assertIsNone(self.window.session_store.active())
         self.assertFalse((self.data / "operators.json").exists())
+        with patch("leanwatts_can.account_settings.LoginDialog", side_effect=AssertionError("no login")), \
+                patch("leanwatts_can.session_page.SessionModeDialog") as choice:
+            choice.return_value.exec.return_value = 1
+            choice.return_value.mode = "independent"
+            page._start_session()
+        session = self.window.session_store.active()
+        self.assertEqual(session["operator"], station_operator())
+        self.assertEqual(page._authenticated_operator, station_operator())
+        self.assertFalse((self.data / "operators.json").exists())
 
     def test_failed_connection_recorded_once_without_running_test(self):
         page = self.window.operator_page
-        page.accounts.upsert_operator("OP", "Operator", "password", role="admin")
-        operator = page.accounts.authenticate("OP", "password")
+        operator = station_operator()
         page._authenticated_operator = operator
         page._session = page.store.start(operator)
         page.serial.setText("WO-S00430-1-001")

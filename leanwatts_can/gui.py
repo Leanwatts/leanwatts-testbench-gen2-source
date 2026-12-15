@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 import copy
 import sys
+from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
 from . import theme
 from .automation import AutomationSettings
@@ -16,6 +17,7 @@ from .legacy_page import LegacyChargerPage
 from .load_setup import LoadSetupPage
 from .maynuo import MaynuoLoad, SerialSettings
 from .recipe_page import RecipePage
+from .recipe_seed import seed_bundled_recipes
 from .session_store import SessionStore
 from .session_page import SessionPage
 from .test_program_page import TestProgramPage
@@ -24,9 +26,10 @@ from .firmware_page import FirmwareProgrammingPage
 from .firmware_controller import FirmwareController
 from .production_flow import validate_test_recipe
 from .session_history import SessionHistoryPage
-from .account_settings import AccountSettings, LoginDialog
+from .station_identity import close_foreign_session
 from .update_settings import UpdateSettingsPage
 from .dashboard_client import DashboardError
+from .auto_report import maybe_queue_report
 from .dashboard_settings import DashboardSettings
 from .dashboard_settings_page import DashboardSettingsPage
 from .outbox import Outbox
@@ -40,7 +43,7 @@ from .version import VERSION, PRODUCT
 
 
 class CalibrationWindow(QMainWindow):
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, seed_bundled: bool = False):
         super().__init__()
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -51,6 +54,7 @@ class CalibrationWindow(QMainWindow):
         self.setMinimumSize(1040, 680)
         self.resize(1400, 900)
         self.session_store = SessionStore(self.data_dir)
+        self._upgrade_notice = self._close_foreign_session()
         self.dashboard_settings = DashboardSettings(self.data_dir)
         self.outbox = Outbox(self.data_dir / "outbox")
         self.outbox_service = OutboxService(self.outbox, self.dashboard_settings.client,
@@ -59,9 +63,13 @@ class CalibrationWindow(QMainWindow):
         self.pdi_outbox_service = PdiOutboxService(self.pdi_outbox, self.dashboard_settings.client,
                                                    busy_check=self._update_busy)
         self._build()
+        if self._upgrade_notice:
+            self.operator_page.stage.setText("Earlier session closed")
+            self.operator_page.detail.setText(self._upgrade_notice)
         self.outbox_service.start()
         self.pdi_outbox_service.start()
-        self.recipes.load()
+        # Only the real start-up (main) adds the bundled recipes; windows built by tests do not.
+        self.recipes.load(preselect=seed_bundled_recipes(self.data_dir) if seed_bundled else ())
         self.history_page.refresh()
         QShortcut(QKeySequence("F5"), self, activated=self._start_shortcut)
         QShortcut(QKeySequence("Escape"), self, activated=self._stop_shortcut)
@@ -106,15 +114,13 @@ class CalibrationWindow(QMainWindow):
         self.pdi_page.fetch_worklist = self.fetch_worklist
         self.history_page = SessionHistoryPage(self.data_dir, self.session_store, outbox=self.outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"])
-        self.accounts_page = AccountSettings(self.data_dir)
         self.update_page = UpdateSettingsPage(self.data_dir, busy_check=self._update_busy,
-            current_version=VERSION, can_configure=self._authorize_update_config)
+            current_version=VERSION)
         # The API key is issued by an administrator every 90 days under a separate manual
         # process, so saving, testing or removing it needs no second administrator login.
         self.dashboard_page = DashboardSettingsPage(self.dashboard_settings, on_saved=self._dashboard_saved)
         self.outbox_service.changed.connect(self.history_page.refresh_status)
         self.settings_page = QTabWidget()
-        self.settings_page.addTab(self.accounts_page, "Operator accounts")
         self.settings_page.addTab(self.update_page, "Software updates")
         self.settings_page.addTab(self.dashboard_page, "Dashboard")
         self.appearance_page = AppearanceSettings(self.data_dir)
@@ -134,6 +140,7 @@ class CalibrationWindow(QMainWindow):
         self.recipes.profiles_changed.connect(self.test_page.set_profiles)
         self.recipes.profiles_changed.connect(self.firmware_page.set_profiles)
         self.operator_page.station_name = lambda: self.dashboard_settings.settings()["station_name"]
+        self.operator_page.auto_report = self._auto_report
         self.operator_page.fetch_worklist = self.fetch_worklist
         self.operator_page.fetch_work_orders = self.fetch_work_orders
         self.operator_page.sign_off_work_order = self.sign_off_work_order
@@ -153,11 +160,22 @@ class CalibrationWindow(QMainWindow):
         self.operator_page.connections_requested.connect(lambda: self.tabs.setCurrentWidget(self.load_setup))
         self.operator_page.recipes_requested.connect(lambda: self.tabs.setCurrentWidget(self.recipes))
         self.operator_page.settings_requested.connect(lambda: self.tabs.setCurrentWidget(self.settings_page))
-        self.accounts_page.accounts_changed.connect(self.operator_page.refresh)
         self.legacy_page.mode_changed.connect(self._mode_changed)
         self.load_setup.configured_changed.connect(lambda _: self.operator_page.refresh())
         self.update_page.install_started.connect(self.close)
         self.tabs.currentChanged.connect(self._tab_changed)
+
+    def _close_foreign_session(self):
+        """Upgrade from 1.1.16: close a session a named operator left open (see station_identity). Returns a notice or ''."""
+        try:
+            closed = close_foreign_session(self.session_store)
+        except Exception as exc:
+            return "A session left open by an earlier version could not be closed: " + str(exc)
+        if not closed:
+            return ""
+        owner = (closed.get("operator") or {}).get("id", "")
+        return (f"A session left open by operator {owner} was closed when this version started. "
+                "Its attempts keep their recorded results; the report is in History reports.")
 
     def _tab_changed(self, index):
         if self.tabs.widget(index) is self.history_page:
@@ -174,6 +192,14 @@ class CalibrationWindow(QMainWindow):
         from .pdi.service import PdiService
         return PdiService(self.data_dir / "pdi", load_factory=MaynuoPdiLoad.for_port,
                           eic_factory=EicAnalyzer, tool_version=VERSION)
+
+    def _auto_report(self, session, serial):
+        """Queue a finished unit's PASS/FAIL report for the dashboard (never raises; see auto_report.py)."""
+        result = maybe_queue_report(session, serial, self.dashboard_settings.settings()["station_name"],
+                                    datetime.now().astimezone(), self.outbox, self.dashboard_settings)
+        if result.queued:
+            self.outbox_service.changed.emit()
+        return result.message
 
     def fetch_worklist(self, wo_ref):
         """Download one work order's serial list. Called only on an explicit operator request, never on the instrument thread.
@@ -202,14 +228,6 @@ class CalibrationWindow(QMainWindow):
                     or (getattr(self, "firmware_controller", None) and self.firmware_controller.busy)
                     or (getattr(self, "pdi_controller", None) and self.pdi_controller.busy)
                     or self.legacy_page.device_open or self.legacy_page._live_future is not None)
-
-    def _authorize_update_config(self):
-        if not self.accounts_page.accounts.has_accounts():
-            QMessageBox.information(self, "Create administrator", "Create the first administrator account before changing the update source.")
-            return False
-        dialog = LoginDialog(self.accounts_page.accounts, self,
-                             title="Administrator approval", admin_only=True)
-        return dialog.exec() == QDialog.DialogCode.Accepted
 
     def _operator_active(self, active):
         firmware_busy = bool(getattr(self, "firmware_controller", None) and self.firmware_controller.busy)
@@ -416,7 +434,7 @@ def main(argv=None):
             return 1
         locks.append(lock)
     try:
-        window = CalibrationWindow(args.data)
+        window = CalibrationWindow(args.data, seed_bundled=True)
     except Exception as exc:
         QMessageBox.critical(None, "Could not open station", str(exc))
         return 1

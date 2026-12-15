@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can.gdlink_cli import CLITarget, CLI_VERSION, TOOL_FILES
 from leanwatts_can.gui import CalibrationWindow
 from leanwatts_can.recipe_page import atomic_json
@@ -56,8 +57,7 @@ class FirmwareIntegrationTests(unittest.TestCase):
 
     def prepare(self):
         page = self.window.operator_page
-        page.accounts.upsert_operator("ADMIN", "Administrator", "password", role="admin")
-        operator = page.accounts.authenticate("ADMIN", "password")
+        operator = station_operator()
         self.controller._operator = operator
         self.window.firmware_page.variant.setCurrentIndex(0)
         self.controller.save_profile(self.values, production_recipe(), 1, self.target, operator)
@@ -76,18 +76,20 @@ class FirmwareIntegrationTests(unittest.TestCase):
             time.sleep(.005)
         self.assertFalse(self.controller.busy)
 
-    def test_no_hardware_on_open_and_no_program_without_login(self):
+    def test_no_hardware_on_open_and_no_program_without_approved_firmware(self):
         self.assertEqual(self.window.tabs.count(), 9)
         self.controller.start(self.payload())
         self.assertFalse(self.controller.busy)
-        self.assertIn("Sign in", self.window.firmware_page.status.text())
+        self.assertNotIn("Sign in", self.window.firmware_page.status.text())
+        self.assertFalse(hasattr(self.window.firmware_page, "sign_in_requested"))
         self.assertFalse((self.folder / "firmware_runs").exists())
 
-    def test_admin_profile_freezes_image_and_other_roles_cannot_change_it(self):
-        with self.assertRaisesRegex(ValueError, "administrator"):
-            self.controller.save_profile(self.values, production_recipe(), 1, self.target, dict(id="OP", role="operator"))
+    def test_profile_freezes_image_and_is_approved_by_the_station_identity(self):
+        with self.assertRaisesRegex(ValueError, "approving identity"):
+            self.controller.save_profile(self.values, production_recipe(), 1, self.target, None)
         self.prepare()
         saved = self.controller._profiles[production_recipe().name]
+        self.assertEqual(saved["approved_by"], "STATION")
         self.assertEqual(Path(saved["firmware_path"]).read_bytes(), self.image.read_bytes())
         self.assertEqual(saved["firmware_sha256"], hashlib.sha256(self.image.read_bytes()).hexdigest())
         self.assertFalse(saved["target_mcu_verified"])
@@ -142,13 +144,11 @@ class FirmwareIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.window.session_store.active())
         self.assertEqual(self.controller._context()[0].cc_current, 0)
 
-    def test_own_sign_in_does_not_start_an_auto_calibration_session(self):
-        operator = self.prepare()
+    def test_firmware_tab_uses_the_station_identity_and_starts_no_session(self):
+        self.prepare()
         self.controller._operator = None
-        with patch("leanwatts_can.firmware_controller.sign_in", return_value=operator) as login:
-            self.controller.sign_in()
-            login.assert_called_once()
-        self.assertEqual(self.controller._context()[2]["id"], "ADMIN")
+        self.assertEqual(self.controller._context()[2]["id"], "STATION")
+        self.assertFalse(hasattr(self.controller, "sign_in"))
         self.assertIsNone(self.window.operator_page._session)
         self.assertIsNone(self.window.session_store.active())
 

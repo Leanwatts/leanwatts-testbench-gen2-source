@@ -1,0 +1,45 @@
+Leanwatts Testbench Gen2 1.1.17
+
+INSTALL OR UPDATE
+Close Testbench and leave it closed during installation.
+- Station on exactly 1.1.16: run Leanwatts-Testbench-Gen2-Update-1.1.16-to-1.1.17.exe.
+- Station on exactly 1.1.11: run Leanwatts-Testbench-Gen2-Update-1.1.11-to-1.1.17.exe.
+The EXE works by itself. Other versions, portable copies or modified installs
+require the full Setup 1.1.17. Station accounts, settings, recipes, edited test
+programs and reports are preserved. The small update replaces changed application
+files in place and keeps a recovery backup.
+
+WHAT IS NEW (since 1.1.16)
+- Bundled recipe "Ruchira 48V 20A 1.2kW non-CAN" (LiFePO4, 58.4 V, 20 A, SB50).
+  When the application starts, this variant is added to Variant Recipes if a variant
+  with that name is not already there, and it is then shown on the operator screen.
+  Existing recipes (including one you already made with this name) are never changed
+  or overwritten. If you delete the bundled recipe it is added again on the next start
+  only if no variant with that name exists.
+- This variant is saved as a DRAFT. Its production-readiness check currently fails
+  because it has no CAN charger parameters (it is a non-CAN unit). Parameters +
+  Calibration is therefore blocked for it (the screen says Draft). Test is not blocked
+  by that rule, but see below.
+- Everything else is unchanged from 1.1.16.
+
+NEW PC (full Setup)
+Run Leanwatts-Testbench-Gen2-Setup-1.1.17.exe. Copy the old PC's
+CAN-Calibration\calibration_data folder to a USB stick first and choose it in Setup under
+"Existing calibration_data folder". The dashboard API key must be entered again.
+
+NOT VERIFIED - READ BEFORE USING
+- No supervised bench run has been done with 1.1.17 or with this recipe.
+- The installer and the update EXEs are not code-signed (Windows may warn) and have not
+  been executed on a real station.
+- The recipe values are partly ASSUMED, not taken from a charger specification: the
+  end-current cutoff (1.0 A), the limits (60 V, 22 A, 1320 W) and all tolerances and test
+  load settings. Only the chemistry (LiFePO4), 58.4 V, 20 A and the SB50 connector come
+  from the customer order. Confirm every value against the charger specification
+  BEFORE connecting a charger to the load.
+- A complete end-to-end flow for a NON-CAN unit has never been run. The application's
+  bench logic was written for the CAN charger; whether the Test sequence behaves
+  correctly on a non-CAN unit (for example the CAN adapter is still opened and the
+  pass rules count CAN frames) is unproven.
+- Calibration PASS still means the save request was accepted; persistence after an
+  AC power cycle is not verified. The 1.1.16 items (reports, dashboard sending,
+  cutoff step-down fix) are also still awaiting a supervised bench run.

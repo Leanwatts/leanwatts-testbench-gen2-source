@@ -93,7 +93,7 @@ class SessionHistoryPage(QWidget):
         self.status.setWordWrap(True)
         actions.addWidget(self.status, 1)
         self.generate_button = QPushButton("Generate report")
-        self.generate_button.setToolTip("Build this serial's EoL report and queue it for the dashboard. Nothing is sent automatically.")
+        self.generate_button.setToolTip("Build this serial's EoL report and queue it for the dashboard again. PASS and FAIL reports are queued automatically when a charger finishes; use this to regenerate or re-send one.")
         self.generate_button.clicked.connect(self._generate)
         self.generate_button.setEnabled(False)
         self.open_button = QPushButton("Open complete report")

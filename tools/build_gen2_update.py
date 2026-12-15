@@ -54,6 +54,15 @@ WHAT IS NEW IN 1.2.0 (AKASA PDI)
   browser. Without a network it falls back to the local operator accounts (marked offline).
   Calibration sessions still use the local operator accounts.
 
+ALSO NEW (from 1.1.17, first released here)
+- Bundled recipe "Ruchira 48V 20A 1.2kW non-CAN" is added to Variant Recipes at start-up if no
+  variant with that name exists (saved as a DRAFT; its limits are partly assumed and must be
+  confirmed against the charger specification before use).
+- No operator login on the calibration station: the station identity is recorded instead, and
+  anyone at the station may approve firmware programming. Finished PASS/FAIL units are queued
+  for the dashboard automatically.
+- Nothing from 1.1.16 or 1.1.17 has had a supervised bench run yet.
+
 ALSO NEW (since 1.1.11)
 - Per-serial EoL report: press Generate report for a charger in History & Reports.
   One report per work-order serial; nothing is produced or sent automatically.

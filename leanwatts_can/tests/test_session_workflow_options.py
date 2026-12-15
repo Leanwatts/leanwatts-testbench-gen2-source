@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication
 
+from leanwatts_can.station_identity import station_operator
 from leanwatts_can.session_page import SessionPage, SessionModeDialog
 from leanwatts_can.session_store import SessionStore
 from leanwatts_can.tests.test_session_ui_v8 import profile
@@ -24,8 +25,7 @@ class SessionWorkflowOptionsTests(unittest.TestCase):
         self.data = Path(self.tmp.name)
         self.page = SessionPage(self.data, None, SessionStore(self.data))
         self.page.timer.stop()
-        self.page.accounts.upsert_operator("OP", "Operator", "password", role="admin")
-        operator = self.page.accounts.authenticate("OP", "password")
+        operator = station_operator()
         self.page._session = self.page.store.start(operator)
         self.page._authenticated_operator = operator
         self.page.live_run_factory = Mock(return_value=Mock())

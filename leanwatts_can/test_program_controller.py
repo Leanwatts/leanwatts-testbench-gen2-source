@@ -13,7 +13,7 @@ from .production_flow import ProductionFlow, validate_test_recipe
 from .run_bundle import RunBundle
 from .serial_numbers import validate_serial
 from .test_programs import validate_program
-from .workspace_identity import workspace_context, resolve_operator, sign_in
+from .workspace_identity import workspace_context, resolve_operator
 
 
 class TestProgramController(QObject):
@@ -34,7 +34,6 @@ class TestProgramController(QObject):
         self._result_bundle = None
         page.run_requested.connect(self.start)
         page.stop_requested.connect(self.stop)
-        page.sign_in_requested.connect(self.sign_in)
         page.context_changed.connect(self.refresh)
         self.timer = QTimer(self)
         self.timer.setInterval(250)
@@ -68,14 +67,6 @@ class TestProgramController(QObject):
                 if error:
                     raise ValueError(error)
         return recipe, record, copy.deepcopy(operator)
-
-    def sign_in(self):
-        if self.busy:
-            return
-        operator = sign_in(self.window, self.page)
-        if operator:
-            self._operator = operator
-        self.refresh()
 
     def start(self, payload):
         if self.busy or self._closing:
