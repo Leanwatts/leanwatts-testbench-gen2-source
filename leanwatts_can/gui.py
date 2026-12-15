@@ -36,7 +36,6 @@ from .outbox import Outbox
 from .outbox_service import OutboxService, PdiOutboxService
 from .pdi_controller import PdiController
 from .pdi_page import PdiPage
-from .operator_signin import OfflineStationAccounts
 from .appearance_settings import AppearanceSettings
 from .about_page import AboutPage
 from .branding import app_icon, logo_label, footer_widget
@@ -110,8 +109,7 @@ class CalibrationWindow(QMainWindow):
         self.pdi_controller = PdiController(self._make_pdi_service, outbox=self.pdi_outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"],
             guard=lambda: self._workspace_busy_reason("pdi"), parent=self)
-        self.pdi_page = PdiPage(self.pdi_controller, self.dashboard_settings.client,
-                                lambda: OfflineStationAccounts())
+        self.pdi_page = PdiPage(self.pdi_controller, self.dashboard_settings.client)
         self.pdi_page.fetch_worklist = self.fetch_worklist
         self.history_page = SessionHistoryPage(self.data_dir, self.session_store, outbox=self.outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"])

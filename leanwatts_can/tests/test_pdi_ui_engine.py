@@ -37,7 +37,7 @@ class PdiEngineIntegrationTests(unittest.TestCase):
         self.outbox = Outbox(Path(self.temp.name) / "outbox_pdi")
         self.controller = PdiController(lambda: self.bench.svc, outbox=self.outbox, station_name=lambda: "LW-EOL-01")
         self.addCleanup(self.controller.dispose)
-        self.page = PdiPage(self.controller, lambda: None, lambda: None)
+        self.page = PdiPage(self.controller, lambda: None)
         self.page.fetch_worklist = lambda ref: worklist_payload(ref, 100)
         self.page.signin.set_sign_in(SignIn(Operator("Asha Rao", "LW-131", "password")))
         self.page._instruments_ok = True

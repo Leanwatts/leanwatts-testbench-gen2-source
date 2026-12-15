@@ -1,4 +1,4 @@
-"""Operator sign-in: Ops password, Google browser-approve, offline fallback. Fake clients only; no network."""
+"""Operator sign-in: Ops password, Google browser-approve, no local fallback. Fake clients only; no network."""
 import os
 import tempfile
 import time
@@ -55,15 +55,13 @@ class SignInTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.accounts = OperatorStore(self.temp.name)
-        self.accounts.upsert_operator("LW-200", "Local Person", "pw-local-1", enabled=True, role="admin")
         self.opened = []
 
     def tearDown(self):
         self.temp.cleanup()
 
     def dialog(self, client, **kw):
-        return OperatorSignInDialog(lambda: client, self.accounts, open_url=self.opened.append, submit=sync_submit, **kw)
+        return OperatorSignInDialog(lambda: client, open_url=self.opened.append, submit=sync_submit, **kw)
 
     def test_label(self):
         self.assertEqual(operator_label(Operator("Asha", "LW-131", "password")), "Asha (LW-131)")
@@ -71,43 +69,40 @@ class SignInTests(unittest.TestCase):
 
     def test_password_success_uses_ops_answer(self):
         client = FakeClient({"person": {"name": "Asha Rao", "employee_id": "LW-131"}, "method": "password"})
-        result = sign_in_with_password(lambda: client, self.accounts, " LW-131 ", "secret")
-        self.assertEqual((result.operator.name, result.operator.employee_id, result.operator.method, result.offline),
-                         ("Asha Rao", "LW-131", "password", False))
+        result = sign_in_with_password(lambda: client, " LW-131 ", "secret")
+        self.assertEqual((result.operator.name, result.operator.employee_id, result.operator.method),
+                         ("Asha Rao", "LW-131", "password"))
         self.assertEqual(client.calls, [("sign_in", "LW-131")])
 
     def test_wrong_password_is_refused_and_never_falls_back_to_local(self):
         client = FakeClient(DashboardError("credentials", 401, "Employee number or password is incorrect."))
         with self.assertRaises(ValueError) as caught:
-            sign_in_with_password(lambda: client, self.accounts, "LW-200", "pw-local-1")  # a valid LOCAL login
+            sign_in_with_password(lambda: client, "LW-200", "pw-local-1")  # a valid LOCAL login
         self.assertIn("incorrect", str(caught.exception))
 
     def test_not_eligible_and_throttled_are_refused(self):
         for kind in ("not_eligible", "throttled"):
             client = FakeClient(DashboardError(kind, 403, "This login can't use the testbench."))
             with self.assertRaises(ValueError):
-                sign_in_with_password(lambda: client, self.accounts, "LW-200", "pw-local-1")
+                sign_in_with_password(lambda: client, "LW-200", "pw-local-1")
 
-    def test_network_down_falls_back_to_local_accounts_and_is_marked_offline(self):
-        client = FakeClient(DashboardError("network", None, "Could not reach the dashboard"))
-        result = sign_in_with_password(lambda: client, self.accounts, "LW-200", "pw-local-1")
-        self.assertEqual((result.operator.method, result.offline, result.operator.employee_id), ("local", True, "LW-200"))
-        self.assertEqual(result.operator.name, "Local Person")
+    def test_nobody_signs_in_when_ops_cannot_be_reached_even_with_a_valid_local_login(self):
+        for kind in ("network", "server"):
+            client = FakeClient(DashboardError(kind, None, "down"))
+            with self.assertRaises(ValueError) as caught:
+                sign_in_with_password(lambda: client, "LW-200", "pw-local-1")  # matches a local store entry
+            self.assertIn("Ops could not be reached", str(caught.exception))
 
-    def test_dashboard_not_configured_falls_back_to_local(self):
+    def test_dashboard_not_configured_refuses_sign_in(self):
         def provider():
             raise ValueError("no dashboard")
-        result = sign_in_with_password(provider, self.accounts, "LW-200", "pw-local-1")
-        self.assertTrue(result.offline)
-
-    def test_offline_with_wrong_local_password_is_refused(self):
-        client = FakeClient(DashboardError("server", 503, "down"))
-        with self.assertRaises(ValueError):
-            sign_in_with_password(lambda: client, self.accounts, "LW-200", "nope")
+        with self.assertRaises(ValueError) as caught:
+            sign_in_with_password(provider, "LW-200", "pw-local-1")
+        self.assertIn("not set up", str(caught.exception))
 
     def test_empty_fields(self):
         with self.assertRaises(ValueError):
-            sign_in_with_password(lambda: FakeClient(), self.accounts, "", "")
+            sign_in_with_password(lambda: FakeClient(), "", "")
 
     def test_dialog_password_flow_accepts_and_clears_password(self):
         client = FakeClient({"person": {"name": "Asha Rao", "employee_id": "LW-131"}, "method": "password"})
@@ -141,7 +136,6 @@ class SignInTests(unittest.TestCase):
         dialog._poll()
         self.assertEqual((dialog.sign_in.operator.name, dialog.sign_in.operator.method, dialog.sign_in.operator.employee_id),
                          ("Meena", "web", None))
-        self.assertFalse(dialog.sign_in.offline)
         self.assertEqual(client.calls[1], ("poll", "req12345", "secret-abcdefgh"))
 
     def test_open_browser_again_and_cancel(self):
@@ -188,25 +182,16 @@ class SignInTests(unittest.TestCase):
         self.assertEqual(dialog.stack.currentIndex(), 0)
         self.assertIn("Could not reach", dialog.error.text())
 
-    def test_signed_in_bar_shows_person_offline_mark_and_sign_out(self):
-        bar = SignedInBar(lambda: None, lambda: self.accounts)
+    def test_signed_in_bar_shows_person_and_sign_out(self):
+        bar = SignedInBar(lambda: None)
         self.assertEqual(bar.button.text(), "Sign in")
         from leanwatts_can.operator_signin import SignIn
-        bar.set_sign_in(SignIn(Operator("Local Person", "LW-200", "local"), offline=True))
-        self.assertIn("Local Person (LW-200)", bar.label.text())
-        self.assertFalse(bar.offline_pill.isHidden())
+        bar.set_sign_in(SignIn(Operator("Asha Rao", "LW-131", "password")))
+        self.assertIn("Asha Rao (LW-131)", bar.label.text())
         self.assertEqual(bar.button.text(), "Sign out")
         bar.button.click()
         self.assertIsNone(bar.operator)
-        self.assertTrue(bar.offline_pill.isHidden())
 
-    def test_existing_login_dialog_for_calibration_is_untouched(self):
-        from leanwatts_can.account_settings import LoginDialog
-        dialog = LoginDialog(self.accounts)
-        dialog.operator_id.setText("LW-200")
-        dialog.password.setText("pw-local-1")
-        dialog._login()
-        self.assertEqual(dialog.operator["id"], "LW-200")
 
 
 if __name__ == "__main__":
