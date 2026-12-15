@@ -112,6 +112,7 @@ class LiveAutomationUiTests(unittest.TestCase):
         for guard in self.guards:
             guard.start()
         self.window = CalibrationWindow(self.data)
+        self.window.gen2_card.click()
         self.page = self.window.operator_page
         self.page.timer.stop()
         self.window.legacy_page.mode_select.setCurrentIndex(2)
@@ -230,13 +231,15 @@ class LiveAutomationUiTests(unittest.TestCase):
 
     def test_prepared_real_factory_runs_without_demo_and_locks_tabs_until_finished(self):
         w = self.window
-        owners = (w.recipes, w.load_setup, w.legacy_page, w.settings_page, w.test_page, w.firmware_page)
+        owners = (w.recipes, w.load_setup, w.legacy_page, w.home_page, w.test_page, w.firmware_page)
         with patch("leanwatts_can.gui.BenchSession", PreparedSession), \
              patch("leanwatts_can.production_flow.AutomationEngine", PreparedEngine), \
              patch("leanwatts_can.session_page.DemoBench", side_effect=AssertionError("No demo fallback")), \
              patch("leanwatts_can.gui.MaynuoLoad", side_effect=AssertionError("No hardware in this test")):
             self.page.start("calibration")
             self.assertTrue(self.page.busy, self.page.detail.text())
+            self.assertTrue(w.tabs.isTabEnabled(w.tabs.indexOf(w.settings_page)))
+            self.assertFalse(w.update_page.isEnabled())
             for page in owners:
                 self.assertFalse(w.tabs.isTabEnabled(w.tabs.indexOf(page)), w.tabs.tabText(w.tabs.indexOf(page)))
             self.finish()
@@ -328,7 +331,7 @@ class LiveAutomationUiTests(unittest.TestCase):
             for control in controls:
                 self.assertTrue(control.isVisible(), control.objectName() or str(control))
                 self.assertTrue(w.rect().contains(control.mapTo(w, control.rect().bottomRight())), control.objectName() or str(control))
-        self.assertEqual(w.tabs.count(), 9)
+        self.assertEqual(sum(w.tabs.isTabVisible(i) for i in range(w.tabs.count())), 9)
 
 
 if __name__ == "__main__":

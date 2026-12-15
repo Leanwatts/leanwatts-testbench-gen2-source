@@ -24,6 +24,7 @@ class OriginalLayoutTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.window = CalibrationWindow(Path(self.temp.name))
+        self.window.gen2_card.click()
         self.window.operator_page.timer.stop()
         self.page = self.window.legacy_page
 

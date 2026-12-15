@@ -7,7 +7,6 @@ Windows even that exit can report 1, so the outcome is also written to
 test-result.txt (PASS or FAIL), which CI checks.
 Tests use fake instruments only; no hardware, serial port or network is opened.
 """
-import faulthandler
 import os
 import sys
 import unittest
@@ -19,25 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 suite = unittest.defaultTestLoader.discover(str(ROOT / "leanwatts_can" / "tests"), pattern="test_*.py",
                                             top_level_dir=str(ROOT / "leanwatts_can" / "tests"))
-class DiagnosticResult(unittest.TextTestResult):
-    """Identify a blocked offscreen test before the CI job times out."""
-
-    def startTest(self, test):
-        super().startTest(test)
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            faulthandler.dump_traceback_later(120, exit=True)
-
-    def stopTest(self, test):
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            faulthandler.cancel_dump_traceback_later()
-        super().stopTest(test)
-
-    def addFailure(self, test, err):
-        super().addFailure(test, err)
-        self.stream.writeln(self.failures[-1][1])
-
-
-result = unittest.TextTestRunner(verbosity=2, resultclass=DiagnosticResult).run(suite)
+result = unittest.TextTestRunner(verbosity=1).run(suite)
 (ROOT / "test-result.txt").write_text("PASS\n" if result.wasSuccessful() else "FAIL\n", encoding="ascii")
 sys.stdout.flush()
 sys.stderr.flush()

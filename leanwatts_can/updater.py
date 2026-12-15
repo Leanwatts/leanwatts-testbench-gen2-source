@@ -230,7 +230,7 @@ def check_configured(data_dir, current_version=CURRENT_VERSION):
         repository = _repository(config["owner"], config["repository"])
         link = _public_asset(repository, config.get("manifest_asset", "update-manifest.json"))
         try:
-            manifest = _read_json(link, binary=True)
+            manifest = _read_json(link, token=None, binary=True)
         except RuntimeError as second:
             raise RuntimeError(f"{first} Direct release check also failed. {second}") from None
         result = _release(manifest, current_version, needs_url=False)
@@ -299,16 +299,16 @@ def download_configured(data_dir, release):
         asset_url = release["installer"]["url"]
         direct = _public_asset(repository, release["installer"]["asset_name"]) if public else None
         if public and asset_url == direct:
-            return download_update(release, Path(data_dir) / "updates")
+            return download_update(release, Path(data_dir) / "updates", token=None)
         if not re.fullmatch(re.escape("https://api.github.com/repos/" + repository + "/releases/assets/") + r"[1-9][0-9]*", asset_url):
             raise ValueError("The release asset does not belong to this update channel.")
         if public:
             try:
-                return download_update(release, Path(data_dir) / "updates")
+                return download_update(release, Path(data_dir) / "updates", token=None)
             except UpdateUnavailable:
                 # Retain the exact size and SHA-256 selected by Check for updates.
                 alternate = dict(release, installer=dict(release["installer"], url=direct))
-                return download_update(alternate, Path(data_dir) / "updates")
+                return download_update(alternate, Path(data_dir) / "updates", token=None)
         token = github_auth.access_token(data_dir)
     elif release.get("source") == "github_private":
         config = load_config(data_dir)
