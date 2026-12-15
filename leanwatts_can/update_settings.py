@@ -93,6 +93,22 @@ class UpdateSettingsPage(QWidget):
         card.body.addWidget(self.auth_panel)
 
         row = QHBoxLayout()
+        self.source_file = self.data_dir / "update-folder.txt"
+        try:
+            self.folder = self.source_file.read_text(encoding="utf-8").strip()
+            if not Path(self.folder).is_absolute():
+                self.folder = ""
+        except (OSError, UnicodeError):
+            self.folder = ""
+        self.folder_button = QPushButton("Choose release folder…")
+        self.folder_button.clicked.connect(self._choose_folder)
+        self.online_button = QPushButton("Use GitHub")
+        self.online_button.clicked.connect(lambda: self._set_folder(""))
+        sources = QHBoxLayout()
+        sources.addWidget(self.folder_button)
+        sources.addWidget(self.online_button)
+        sources.addStretch()
+        card.body.addLayout(sources)
         self.check_button = QPushButton("Check for updates")
         self.check_button.clicked.connect(self._check)
         self.download_button = QPushButton("Download update")
@@ -152,6 +168,40 @@ class UpdateSettingsPage(QWidget):
             self.account_status.setText("GitHub is not connected on this laptop.")
         self.connect_button.setText("Reconnect GitHub" if state in ("expired", "error") else "Connect GitHub")
 
+        if self.folder:
+            self.introduction.setText("Full installers from the selected release folder. No GitHub connection needed.")
+            self.account_status.setText("Folder · " + self.folder)
+            self.connect_button.hide()
+            self.disconnect_button.hide()
+
+    def _choose_folder(self):
+        if self.busy_check() or self._future is not None or self._auth_flow is not None:
+            return
+        selected = QFileDialog.getExistingDirectory(self, "Select a trusted, administrator-managed release folder")
+        if selected:
+            self._set_folder(selected)
+
+    def _set_folder(self, folder):
+        if self.busy_check() or self._future is not None or self._auth_flow is not None:
+            return
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            if folder:
+                temp = self.source_file.with_suffix(".tmp")
+                temp.write_text(folder, encoding="utf-8")
+                temp.replace(self.source_file)
+            else:
+                self.source_file.unlink(missing_ok=True)
+        except OSError as exc:
+            self.status.setText("Could not save the update source. " + str(exc))
+            return
+        self.folder = folder
+        self._release = self._downloaded = None
+        self.notes.clear()
+        self.status.setText("Source changed. Click Check for updates.")
+        self._refresh_connection()
+        self._controls()
+
     def _controls(self):
         pending = self._future is not None
         busy = bool(self.busy_check())
@@ -162,7 +212,10 @@ class UpdateSettingsPage(QWidget):
         self.connect_button.setEnabled(available and configured and not connected)
         self.disconnect_button.setEnabled(available and self._connection.get("status") in ("connected", "expired", "error"))
         self.local_button.setEnabled(available)
-        self.check_button.setEnabled(available and connected and configured)
+        self.folder_button.setEnabled(available)
+        self.online_button.setVisible(bool(self.folder))
+        self.online_button.setEnabled(available)
+        self.check_button.setEnabled(available and (bool(self.folder) or (connected and configured)))
         self.download_button.setEnabled(available and bool(self._release and self._release["available"]
                                                           and self._release.get("source") != "local"))
         self.install_button.setEnabled(available and bool(self._downloaded))
@@ -223,11 +276,14 @@ class UpdateSettingsPage(QWidget):
         self._controls()
 
     def _check(self):
-        if self.busy_check() or self._future is not None or self._auth_flow is not None or self._connection.get("status") not in ("connected", "public"):
+        if self.busy_check() or self._future is not None or self._auth_flow is not None or (not self.folder and self._connection.get("status") not in ("connected", "public")):
             return
         self._release = self._downloaded = None
         self._action = "check"
-        self._future = self._executor.submit(updater.check_configured, self.data_dir, self.current_version)
+        if self.folder:
+            self._future = self._executor.submit(updater.check_folder, self.folder, self.current_version)
+        else:
+            self._future = self._executor.submit(updater.check_configured, self.data_dir, self.current_version)
         self.status.setText("Checking for a new Leanwatts release…")
         self._controls()
 
