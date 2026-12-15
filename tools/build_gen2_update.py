@@ -41,6 +41,11 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.3
+- PDI: fixes "Load mode/setpoint/input state readback did not match". The PDI tab commissioned the
+  Maynuo load with the wrong mode codes (1/2); it now uses the codes the load reports
+  (0x3B01 CC / 0x3B02 CV), the same as Load Setup. Not yet confirmed on the real load.
+
 WHAT IS NEW IN 1.2.2
 - The app asks you to sign in when it opens, with your Ops dashboard login: LW employee number and
   password, or Google in the browser. There is no local username or password. If Ops cannot be
