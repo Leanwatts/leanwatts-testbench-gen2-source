@@ -21,7 +21,7 @@ def summarise(rows: list, outcome, complete: bool) -> tuple:
     a = [r for r in rows if r.get("stable") and r.get("step") == "CV 53 V"]
     b = [r for r in rows if r.get("stable") and r.get("step") == "CV 55 V"]
     ok = [r["i"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("i"))]
-    peak_a = max(ok) if ok else None
+    peak_a = round(max(ok), 3) if ok else None
     pw = [r["power"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("power"))]
     pi = [r["input"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("input"))]
     pf55 = _avg(b, "pf")

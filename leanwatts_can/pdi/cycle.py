@@ -91,14 +91,15 @@ class PdiCycle:
         except LoadError as exc:
             raise CycleAbort(f"Load communication: {exc}") from exc
 
-    def measure(self, step) -> dict:
+    def measure(self, step, emit: bool = True) -> dict:
         s = self._read()
         t = self.clock()
         row = {"step": step, "at": iso(t), "t": t, "v": s.v, "i": s.i, "on": 1 if s.input_on else 0,
                "mode": s.mode, "cc": s.cc_set, "cv": s.cv_set, "flags": flagcode(s), "remote": s.remote,
                "faults": list(s.faults), "power": s.v * s.i if math.isfinite(s.v * s.i) else None}
         self.out.rows.append(row)
-        self.on_reading(row)
+        if emit:
+            self.on_reading(row)
         return row
 
     def eic_read(self):
@@ -178,7 +179,7 @@ class PdiCycle:
     def take(self, cv: bool, v: float) -> dict:
         step = f"CV {v:g} V" if cv else f"CC {v:g} A"
         self.guard()
-        m = self.measure(step)
+        m = self.measure(step, emit=False)  # emitted (and stored) only after the analyzer read, so a slow disk can't skew the pair
         a = self.eic_read()
         skew = abs(a.t - m["t"])
         va = a.ac_v * a.ac_a

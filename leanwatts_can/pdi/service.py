@@ -508,7 +508,11 @@ class PdiService:
                                on_phase=lambda n, s: safe(cb.on_phase, n, s),
                                on_prompt=lambda k, t: bool(safe(cb.on_prompt, k, t, default=False)),
                                on_log=lambda t: safe(cb.on_log, t))
-                outcome = cyc.run()
+                try:
+                    outcome = cyc.run()
+                except Exception as exc:  # the cycle's own finally has already switched the load OFF
+                    from .cycle import CycleOutcome
+                    outcome = CycleOutcome(status="blocked", why=f"Unexpected error: {exc.__class__.__name__}: {exc}")
         finally:
             _close(load)
             _close(eic)

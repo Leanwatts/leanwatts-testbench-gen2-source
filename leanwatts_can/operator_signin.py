@@ -72,7 +72,7 @@ def sign_in_with_password(client_provider, local_accounts, employee_id, password
             raise DashboardError("server", None, "The dashboard answered without a person.")
         return SignIn(Operator(str(person["name"]).strip(), str(person.get("employee_id") or employee_id), "password"))
     except DashboardError as exc:
-        if exc.kind in REFUSED_KINDS or exc.kind == "auth":
+        if exc.kind not in ("network", "server"):
             raise ValueError(exc.message) from None
         reason = exc.message
     except ValueError:
@@ -269,6 +269,12 @@ class OperatorSignInDialog(QDialog):
                          "url": str(answer["url"]), "expires": expires}
         except (KeyError, TypeError):
             self.error.setText("The dashboard did not start a browser sign-in.")
+            return
+        from urllib.parse import urlparse
+        link = urlparse(self._web["url"])
+        if link.scheme != "https" and not (link.scheme == "http" and link.hostname in ("localhost", "127.0.0.1", "::1")):
+            self._web = None
+            self.error.setText("The dashboard gave an unsafe sign-in link; it was not opened.")
             return
         self.stack.setCurrentIndex(1)
         self.wait_state.setText("Waiting for you to press Allow...")
