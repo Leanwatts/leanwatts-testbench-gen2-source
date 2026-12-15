@@ -241,7 +241,7 @@ class GuiTests(unittest.TestCase):
         w.tabs.setCurrentWidget(w.home_page)
         w.gen1_card.click()
         self.assertIs(w.tabs.currentWidget(), w.pdi_page)
-        self.assertEqual(visible(), ["Home", "PDI", "Recipes", "Settings"])
+        self.assertEqual(visible(), ["Home", "PDI", "Recipes", "All Sessions Reports", "Settings"])
         w._scan_shortcut()
         self.assertIs(w.tabs.currentWidget(), w.pdi_page)
         w.tabs.setCurrentWidget(w.pdi_recipes)
@@ -266,7 +266,7 @@ class GuiTests(unittest.TestCase):
         self.assertNotIn("Recipes", visible())
         self.assertIn("Variant Recipes", visible())
         self.assertIn("Settings", visible())
-        self.assertEqual(len(visible()), w.tabs.count() - 2)
+        self.assertEqual(len(visible()), w.tabs.count() - 3)
 
     def test_no_outer_scroll_and_laptop_layout(self):
         w = self.window
@@ -278,7 +278,7 @@ class GuiTests(unittest.TestCase):
         self.app.processEvents()
         for tab in range(w.tabs.count()):
             page = w.tabs.widget(tab)
-            w._select_workspace("pdi" if page in (w.pdi_page, w.pdi_recipes) else "eol")
+            w._select_workspace("pdi" if page in (w.pdi_page, w.pdi_recipes, w.pdi_reports) else "eol")
             w.tabs.setCurrentIndex(tab)
             self.app.processEvents()
             self.assertNotIsInstance(w.tabs.widget(tab), QScrollArea)

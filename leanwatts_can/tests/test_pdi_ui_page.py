@@ -288,7 +288,7 @@ class PdiPageTests(unittest.TestCase):
         self.service.simulation = False
         self.page._set_mode("individual")
         self.page._start_session()
-        self.run_attempt(oem="")
+        self.run_attempt(akasa="", oem="OEM-002")
         self.assertEqual(self.outbox.pending_items(), [])
 
     def test_review_result_shows_review_and_shutdown_warning(self):

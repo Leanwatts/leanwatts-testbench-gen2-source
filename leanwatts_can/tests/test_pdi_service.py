@@ -12,6 +12,21 @@ def serial(n, suffix="SB50AL"):
 
 
 class SessionTests(PdiTestCase):
+    def test_oem_only_reports_are_separate_and_deduplicated(self):
+        b = self.bench()
+        b.svc.reports_dir = b.tmp.parent / "reports"
+        s = b.session()
+        b.run(s, "", OEM)
+        b.run(s, "", serial(2)[1])
+        b.run(s, SERIAL, OEM, confirm=True)
+        self.assertFalse(b.svc.report_error)
+        folder = b.svc.report_folder(s.id)
+        self.assertEqual(folder.parent, b.svc.reports_dir)
+        self.assertEqual({p.name for p in folder.iterdir()}, {"Full.csv", "Range.csv", "AKASA.xlsx"})
+        import csv
+        with (folder / "Full.csv").open(encoding="utf-8-sig", newline="") as stream:
+            self.assertEqual(len(list(csv.DictReader(stream))), 2)
+
     def test_open_validates_and_lists(self):
         b = self.bench()
         with self.assertRaises(ValueError):
@@ -201,7 +216,7 @@ class AttemptTests(PdiTestCase):
         b.run(a, "25A712260001SB50AL", OEM)
         r = b.run(c, "25A712260001", "WO-S00480-1-001")
         self.assertEqual(r.result, "PASS")
-        self.assertEqual(c.scan("25A712260001", "X").status, "retest_needs_confirm")  # same-session retest of plain id
+        self.assertEqual(c.scan("25A712260001", "WO-S00480-1-001").status, "retest_needs_confirm")  # same-session retest of plain id
 
     def test_station_and_tool_version_in_payload(self):
         b = self.bench()
@@ -308,7 +323,7 @@ class BackupTests(PdiTestCase):
     def test_backup_of_individual_mode(self):
         b = self.bench()
         s = b.session(mode="individual", work_order=None, first=None, last=None)
-        b.run(s, "ABC-1", None)
+        b.run(s, "", "ABC-1")
         p = b.tmp / "i.json"
         b.svc.export_backup(s.id, p)
         b2 = self.bench()

@@ -26,7 +26,7 @@ def latest_per_serial(attempts: list) -> list:
     """One latest attempt per full serial, in order of first appearance (reference behaviour)."""
     seen = {}
     for a in attempts:
-        seen[sr.normalise(a["serial"])] = a
+        seen[sr.identity(a)] = a
     return list(seen.values())
 
 
@@ -240,16 +240,16 @@ def range_csv(session: dict, attempts: list) -> str:
         return _csv(out)
     slots = {}
     for a in attempts:
-        p = sr.parse(a["serial"])
-        if p:
-            prev = slots.get(p.n)
-            slots[p.n] = (a, (prev[1] if prev else 0) + 1)
+        n = sr.position(a, session.get("worklist"))
+        if n is not None:
+            key = (n, sr.identity(a))
+            prev = slots.get(key)
+            slots[key] = (a, (prev[1] if prev else 0) + 1)
     first, last = session["range_first"], session["range_last"]
-    for n in range(first, last + 1):
-        if n not in slots:
+    for (n, _), (a, cnt) in sorted(slots.items()):
+        if not first <= n <= last:
             continue
-        a, cnt = slots[n]
-        out.append([session.get("work_order") or "", session["stage"], sr.pad(first), sr.pad(last), sr.pad(n), a["serial"],
+        out.append([session.get("work_order") or "", session["stage"], sr.pad(first), sr.pad(last), sr.pad(n), a.get("oem") or a["serial"],
                     a.get("result") or "PENDING", cnt, "YES" if a.get("retest") or cnt > 1 else "", a["id"],
                     a.get("previous_result"), json.dumps(session.get("changes") or []) if len(out) == 1 else ""])
     return _csv(out)
@@ -285,7 +285,7 @@ def validate_backup(doc) -> tuple:
         sr.validate_range(str(s["range_first"]), str(s["range_last"]))
     runs = []
     for r in s["runs"]:
-        if not (isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("serial"), str) and sr.normalise(r["serial"])
+        if not (isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("serial"), str) and (sr.normalise(r["serial"]) or (isinstance(r.get("oem"), str) and sr.normalise(r["oem"])))
                 and r.get("session_id") == s["id"] and isinstance(r.get("readings", []), list)
                 and all(isinstance(t, dict) for t in r.get("readings", []))
                 and r.get("result") in ("PASS", "FAIL", "REVIEW", "SIMULATION") and isinstance(r.get("recipe"), dict)

@@ -41,7 +41,7 @@ class PdiGuiTests(unittest.TestCase):
 
     def test_pdi_and_firmware_are_in_separate_workflows(self):
         self.window.gen1_card.click()
-        self.assertEqual(self.names(), ["Home", "PDI", "Recipes", "Settings"])
+        self.assertEqual(self.names(), ["Home", "PDI", "Recipes", "All Sessions Reports", "Settings"])
         self.window.tabs.setCurrentWidget(self.window.home_page)
         self.window.gen2_card.click()
         names = self.names()

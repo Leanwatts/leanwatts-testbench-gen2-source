@@ -122,7 +122,7 @@ class PdiEngineIntegrationTests(unittest.TestCase):
         self.page._set_mode("individual")
         self.page._start_session()
         self.assertEqual(self.controller.session.mode, "individual")
-        self.run_unit("25A712260002SB50AL", "")
+        self.run_unit("", "OEM-002")
         self.assertEqual(len(self.outbox.pending_items()), 0)
         self.assertEqual(self.page.table.rowCount(), 1)
 

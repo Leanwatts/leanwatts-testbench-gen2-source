@@ -257,7 +257,7 @@ class CycleTests(PdiTestCase):
     def test_individual_mode_has_no_dashboard_payload(self):
         b = self.bench()
         s = b.session(mode="individual", work_order=None, first=None, last=None)
-        r = b.run(s, oem=None)
+        r = b.run(s, serial="", oem="OEM-1")
         self.assertEqual(r.result, "PASS")
         self.assertIsNone(r.to_dashboard_payload())
 
