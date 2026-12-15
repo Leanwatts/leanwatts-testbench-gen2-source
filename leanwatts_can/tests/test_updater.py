@@ -23,6 +23,53 @@ def manifest(version="1.0.1", data=b"MZ local test payload", kind="full", base=N
 
 
 class UpdateTests(unittest.TestCase):
+    public = {"visibility": "public", "owner": "company", "repository": "release"}
+    direct = "https://github.com/company/release/releases/latest/download/"
+
+    def test_public_check_falls_back_then_download_verifies_bytes(self):
+        data = b"MZ local test payload"
+        with tempfile.TemporaryDirectory() as folder, patch.object(updater.github_auth, "channel_config", return_value=self.public):
+            with patch.object(updater, "_read_json", side_effect=[updater.UpdateUnavailable("DNS"), manifest()]) as fetch:
+                release = updater.check_configured(folder, "1.0.0")
+                self.assertEqual(fetch.call_args.args[0], self.direct + "update-manifest.json")
+                self.assertEqual(release["installer"]["url"], self.direct + "test-setup.exe")
+                self.assertFalse((Path(folder) / "updates").exists())
+            response = io.BytesIO(data)
+            response.headers = {}
+            with patch.object(updater, "_open", return_value=response) as request:
+                path = updater.download_configured(folder, release)
+                self.assertEqual(Path(path).read_bytes(), data)
+                self.assertIsNone(request.call_args.kwargs["token"])
+            release["installer"]["url"] = "https://github.com/other/repo/releases/latest/download/test-setup.exe"
+            with self.assertRaises(ValueError):
+                updater.download_configured(folder, release)
+
+    def test_public_download_can_recover_after_successful_api_check(self):
+        release = updater._release(manifest(), "1.0.0", needs_url=False)
+        release.update(source="github_public", repository="company/release")
+        api = "https://api.github.com/repos/company/release/releases/assets/23"
+        release["installer"]["url"] = api
+        with patch.object(updater.github_auth, "channel_config", return_value=self.public), patch.object(
+                updater, "download_update", side_effect=[updater.UpdateUnavailable("timeout"), "ok"]) as download:
+            self.assertEqual(updater.download_configured(".", release), "ok")
+            self.assertEqual(download.call_args.args[0]["installer"], dict(release["installer"], url=self.direct + "test-setup.exe"))
+            self.assertEqual(release["installer"]["url"], api)
+
+    def test_no_fallback_on_bad_manifest_or_tls_error(self):
+        from urllib.error import URLError
+        import ssl
+
+        with patch.object(updater.github_auth, "channel_config", return_value=self.public):
+            with patch.object(updater, "_read_json", side_effect=ValueError("bad manifest")) as fetch:
+                with self.assertRaises(ValueError):
+                    updater.check_configured(".")
+                fetch.assert_called_once()
+            with patch.object(updater, "build_opener") as opener:
+                opener.return_value.open.side_effect = URLError(ssl.SSLCertVerificationError("untrusted"))
+                with self.assertRaisesRegex(RuntimeError, "verification failed"):
+                    updater.check_configured(".")
+                opener.return_value.open.assert_called_once()
+
     def test_auth_is_removed_on_external_asset_redirect(self):
         request = Request("https://api.github.com/repos/company/release/releases/assets/3",
                           headers={"Authorization": "Bearer fake-secret", "Accept": "application/octet-stream"})
