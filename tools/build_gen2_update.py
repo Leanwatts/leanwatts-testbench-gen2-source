@@ -41,6 +41,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.5
+- Updates, GitHub sign-in and the Ops connection now also trust four bundled public root certificates
+  (USERTrust ECC/RSA, ISRG X1/X2) in addition to the Windows certificate store. This fixes "HTTPS
+  verification failed" on a PC whose Windows store lacks GitHub's root. Certificate and host-name
+  verification stay on.
+
 WHAT IS NEW IN 1.2.4
 - Update check: when GitHub's API cannot be reached, the app now tries the direct github.com download
   and shows the real reason (DNS, timeout, certificate/clock, proxy) instead of a generic network message.
