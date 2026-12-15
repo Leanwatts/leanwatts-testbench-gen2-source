@@ -101,7 +101,8 @@ class PdiPageTests(unittest.TestCase):
         self.assertEqual((session.mode, session.work_order, session.worklist), ("individual", None, None))
         self.assertTrue(self.page.range_button.isHidden())
         self.assertIn("Individual test", self.page.session_title.text())
-        self.assertIn("optional", self.page.oem_label.text())
+        self.assertIn("required", self.page.oem_label.text())
+        self.assertIn("optional", self.page.akasa_label.text())
 
     def test_changed_work_order_invalidates_download(self):
         self.page.work_order.setText("WO-S00479")

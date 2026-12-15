@@ -763,6 +763,7 @@ class PdiPage(QWidget):
         self.refresh_start()
 
     def _show_scan(self):
+        self.log.clear()
         self.akasa_serial.clear()
         self.oem_serial.clear()
         self.stack.setCurrentIndex(1)
@@ -1358,14 +1359,19 @@ class PdiPage(QWidget):
         if self.controller.busy:
             return
         session = self.controller.session
-        answer = QMessageBox.question(self, "End session", f"End {self._title(session)}?\n\nThe work order is closed. "
-                                      "You will be asked where to save the full CSV.")
+        service = self.controller.service
+        auto = getattr(service, "reports_dir", None)
+        note = "Reports will be saved automatically." if auto else "Choose where to save the full CSV."
+        answer = QMessageBox.question(self, "End session", f"End {self._title(session)}?\n\n{note}")
         if answer != QMessageBox.StandardButton.Yes:
             return
         session_id = session.id
         self.controller.end_session()
         self._show_start()
-        self._export_full_csv(session_id=session_id)
+        if auto:
+            self.set_banner(service.report_error or f"Reports saved to {service.report_folder(session_id)}")
+        else:
+            self._export_full_csv(session_id=session_id)
 
     def _edit_range(self):
         session = self.controller.session
