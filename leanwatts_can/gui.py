@@ -580,6 +580,40 @@ class CalibrationWindow(QMainWindow):
         event.accept()
 
 
+def _station_locks(root, data):
+    """Acquire both locks or release both before offering a retry."""
+    while True:
+        held = []
+        for label, path in (("Application", root / ".app-running.lock"),
+                            ("Station data", data / ".station-running.lock")):
+            lock = QLockFile(str(path))
+            lock.setStaleLockTime(0)  # never evict a running test because of elapsed time
+            if lock.tryLock(750):
+                held.append(lock)
+                continue
+            for previous in reversed(held):
+                previous.unlock()
+            if lock.error() == QLockFile.LockError.LockFailedError:
+                title = "Testbench in use"
+                message = f"{label} is locked. Check for an existing Testbench window or a station still closing."
+                info = lock.getLockInfo()
+                if info and len(info) >= 3:
+                    pid, host, app_name = info[-3:]
+                    if isinstance(pid, int) and pid > 0:
+                        message += f"\nRecorded owner: {app_name} on {host} (PID {pid})."
+            else:
+                title = "Cannot lock station"
+                message = f"Cannot create the {label.lower()} lock. Check folder permissions and available disk space."
+            buttons = QMessageBox.StandardButton
+            choice = QMessageBox.warning(None, title, message + f"\n{path}\n\nRetry after resolving the issue. Do not delete station files.",
+                                         buttons.Retry | buttons.Cancel, buttons.Cancel)
+            if choice != buttons.Retry:
+                return []
+            break
+        else:
+            return held
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     root = Path(__file__).resolve().parent.parent
@@ -597,18 +631,19 @@ def main(argv=None):
     theme.load_fonts()
     app.setFont(theme.ui_font(14))
     app.setStyleSheet(theme.STYLESHEET)
-    args.data.mkdir(parents=True, exist_ok=True)
-    locks = []
-    for path in (root / ".app-running.lock", args.data / ".station-running.lock"):
-        lock = QLockFile(str(path))
-        lock.setStaleLockTime(0)
-        if not lock.tryLock(0):
-            QMessageBox.information(None, "Already open", "This application or its station data is already open. Use the existing window.")
-            return 1
-        locks.append(lock)
+    try:
+        args.data.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        QMessageBox.critical(None, "Cannot open station folder", str(exc))
+        return 1
+    locks = _station_locks(root, args.data)
+    if not locks:
+        return 1
     try:
         window = CalibrationWindow(args.data, seed_bundled=True)
     except Exception as exc:
+        for lock in reversed(locks):
+            lock.unlock()
         QMessageBox.critical(None, "Could not open station", str(exc))
         return 1
     # Only the real start-up asks for the Ops sign-in; windows built by tests do not. (--preview is a
