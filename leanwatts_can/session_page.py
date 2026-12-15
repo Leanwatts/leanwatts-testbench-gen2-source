@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .station_identity import station_operator
+from .current_operator import current_operator
 from .automation import AutomationSettings, DemoBench
 from .core import Recipe
 from .production_flow import ProductionFlow, validate_test_recipe
@@ -97,7 +97,9 @@ class WorkOrderCombo(QComboBox):
     def set_entries(self, entries, note=""):
         """Replace the list without touching what the operator has typed. A note is shown greyed out at the top."""
         typed = self.text()
+        line = self.lineEdit()
         self.blockSignals(True)
+        line.blockSignals(True)  # clear() empties the line edit: its textChanged must not reach listeners
         self.clear()
         if note:
             self.addItem(note, "")
@@ -112,8 +114,9 @@ class WorkOrderCombo(QComboBox):
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
                 item.setForeground(QColor(theme.MUTED))
         self.setCurrentIndex(-1)
-        self.blockSignals(False)
         self.setEditText(typed)
+        line.blockSignals(False)
+        self.blockSignals(False)
 
     def _picked(self, index):
         number = self.itemData(index)
@@ -653,7 +656,11 @@ class SessionPage(QWidget):
         if self.sign_off_work_order is None:
             self.detail.setText("Dashboard not configured")
             return
-        operator = station_operator()
+        try:
+            operator = current_operator()
+        except ValueError as exc:  # NotSignedIn
+            self.detail.setText(str(exc))
+            return
         identity = f"{operator['name']} ({operator['id']})"
         row = self._signoff_row(reference)
         confirm = SignOffDialog(reference, row.untested if row else None, row.total if row else None, self)
@@ -765,7 +772,7 @@ class SessionPage(QWidget):
         if self.busy:
             return
         try:
-            operator = station_operator()
+            operator = current_operator()
             if not self._session:
                 choice = SessionModeDialog(self)
                 if choice.exec() != QDialog.DialogCode.Accepted:

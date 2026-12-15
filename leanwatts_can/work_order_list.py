@@ -272,5 +272,31 @@ def age_text(fetched_at, local_zone=None):
     return at.astimezone(local_zone).strftime("%d %b · %H:%M")
 
 
-__all__ = ["Entry", "WorkOrder", "WorkOrderCache", "build_entries", "parse_work_orders", "parse_signoff_response",
+def load_work_orders(fetch, cache, reason_unconfigured="Dashboard not configured."):
+    """One refresh of the dropdown list, for any page. Returns (rows, note, fresh).
+
+    fresh is True when the rows came from the dashboard (and were saved as the offline copy). Otherwise the rows are
+    the cached old list, if any, and note says why and how old. Never raises; runs on a worker thread."""
+    def old(reason):
+        cached = cache.load() if cache is not None else None
+        if cached is None:
+            return [], reason, False
+        rows, fetched = cached
+        return rows, f"{reason} Showing the old work-order list from {age_text(fetched)}.", False
+
+    if fetch is None:
+        return old(reason_unconfigured)
+    try:
+        rows, _skipped, _generated = parse_work_orders(fetch())
+    except Exception:
+        return old("Could not refresh the work-order list.")
+    if cache is not None:
+        try:
+            cache.save(rows)
+        except OSError:
+            pass  # the list still works; only the offline copy is missing
+    return rows, "", True
+
+
+__all__ = ["Entry", "load_work_orders", "WorkOrder", "WorkOrderCache", "build_entries", "parse_work_orders", "parse_signoff_response",
            "valid_reference", "with_signoff", "signoff_summary", "age_text"]

@@ -52,6 +52,7 @@ class PdiController(QObject):
     attempt_finished = Signal(object, str)  # AttemptResult or None, error text
     checked = Signal(object, str)           # InstrumentCheck or None, error text
     queue_changed = Signal()
+    retry_requested = Signal()              # the app sends what is due now (wired to the PDI outbox service)
     _finished = Signal(object, str, object)  # worker -> GUI: result, error, session used
 
     def __init__(self, service_factory, *, outbox=None, station_name=lambda: "", guard=lambda: "",
@@ -112,9 +113,12 @@ class PdiController(QObject):
         service = self.service
         if service is None:
             raise ValueError("The PDI records could not be opened: " + self._service_error)
-        self.session = service.resume_session(session_id)
-        if self.operator is not None and hasattr(self.session, "set_operator"):
-            self.session.set_operator(self.operator)  # attempts from now on are recorded under the person signed in now
+        session = service.resume_session(session_id)
+        owner = getattr(session, "operator", None)
+        if self.operator is not None and owner is not None and (owner.employee_id or None) != (self.operator.employee_id or None):
+            # never overwrite the session's operator: it stays with the person who started it
+            raise ValueError(f"Started by {owner.name or 'someone else'}; that person must end it, or sign in as them.")
+        self.session = session
         return self.session
 
     def pause_session(self):
@@ -237,6 +241,37 @@ class PdiController(QObject):
 
     def dead_count(self):
         return len(self.outbox.dead_items()) if self.outbox is not None else 0
+
+    def sync_status(self):
+        """Dashboard sync state of the open session's results: counts of queued, failed (retrying), refused and sent."""
+        status = {"queued": 0, "failed": 0, "dead": 0, "sent": 0, "error": ""}
+        if self.outbox is None or self.session is None:
+            return status
+        sid = str(getattr(self.session, "id", ""))
+        for item in self.outbox.pending_items():
+            if item.session_id == sid:
+                status["failed" if item.attempts else "queued"] += 1
+                status["error"] = item.last_error or status["error"]
+        for item in self.outbox.dead_items():
+            if item.session_id == sid:
+                status["dead"] += 1
+                status["error"] = item.last_error or status["error"]
+        status["sent"] = sum(1 for item in self.outbox.sent_items() if item.session_id == sid)
+        return status
+
+    def retry_sync(self):
+        """Operator pressed Retry: refused items go back to the queue, backed-off items become due, then the app sends."""
+        if self.outbox is None or self.session is None:
+            return
+        sid = str(getattr(self.session, "id", ""))
+        for item in self.outbox.dead_items():
+            if item.session_id == sid:
+                self.outbox.requeue(item.client_report_id)
+        for item in self.outbox.pending_items():
+            if item.session_id == sid:
+                self.outbox.retry_now(item.client_report_id)
+        self.queue_changed.emit()
+        self.retry_requested.emit()
 
     def dispose(self):
         self._closing = True

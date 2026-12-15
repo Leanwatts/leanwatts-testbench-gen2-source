@@ -5,7 +5,7 @@ import copy
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
 from .core import Recipe
-from .station_identity import station_operator
+from .current_operator import current_operator, current_operator_or_none
 
 
 class WorkspaceIdentity(QWidget):
@@ -26,7 +26,7 @@ class WorkspaceIdentity(QWidget):
         self.variant.setToolTip("Saved variant for this tab. Other tabs keep their own selection.")
         self.variant.currentIndexChanged.connect(lambda *_: self.changed.emit())
         row.addWidget(self.variant, 1)
-        self.operator = QLabel("Station operator")
+        self.operator = QLabel("Not signed in")
         self.operator.setObjectName("Caption")
         row.addWidget(self.operator)
         self.set_profiles([])
@@ -55,7 +55,11 @@ class WorkspaceIdentity(QWidget):
         return copy.deepcopy(self.records[index]) if 0 <= index < len(self.records) else None
 
     def set_operator(self, operator):
-        operator = operator or station_operator()
+        operator = operator or current_operator_or_none()
+        if not operator:
+            self.operator.setText("Not signed in")
+            self.operator.setToolTip("Sign in with your Ops login to start anything.")
+            return
         self.operator.setText(str(operator.get("name") or operator.get("id")))
         self.operator.setToolTip("Operator ID: " + str(operator.get("id", "")))
 
@@ -64,8 +68,9 @@ class WorkspaceIdentity(QWidget):
 
 
 def resolve_operator(window=None, preferred=None):
-    """Every workspace runs as the station's built-in identity. Nothing is read from disk or asked."""
-    return station_operator()
+    """Every workspace runs as the person signed in with Ops (the station identity only when nobody has).
+    Nothing is read from disk or asked."""
+    return current_operator()
 
 
 def workspace_context(window, page, preferred=None):

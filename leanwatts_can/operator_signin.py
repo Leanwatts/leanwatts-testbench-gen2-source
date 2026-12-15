@@ -57,6 +57,10 @@ def threadpool_submit(work, deliver):
     QThreadPool.globalInstance().start(_Job(work, deliver))
 
 
+class ClientNotConfigured(ValueError):
+    """The dashboard address or API key is not set on this station (the only case shown as 'not set up')."""
+
+
 def sign_in_with_password(client_provider, employee_id, password):
     """Employee number and password are checked by Ops and nowhere else. If Ops cannot be reached, nobody signs in.
     Returns SignIn. Raises ValueError (message for the operator) when the person is refused."""
@@ -64,7 +68,10 @@ def sign_in_with_password(client_provider, employee_id, password):
     if not employee_id or not password:
         raise ValueError("Enter your employee number and password.")
     try:
-        client = client_provider()
+        try:
+            client = client_provider()
+        except ValueError:
+            raise ClientNotConfigured("The dashboard is not set up on this station (Settings > Dashboard).") from None
         answer = client.operator_sign_in(employee_id, password)
         person = answer.get("person") if isinstance(answer, dict) else None
         if not isinstance(person, dict) or not str(person.get("name", "")).strip():
@@ -75,8 +82,8 @@ def sign_in_with_password(client_provider, employee_id, password):
             raise ValueError("Ops could not be reached, so nobody can sign in right now. "
                              "Check the network and try again.") from None
         raise ValueError(exc.message) from None
-    except ValueError:
-        raise ValueError("The dashboard is not set up on this station (Settings > Dashboard).") from None
+    except ClientNotConfigured:
+        raise
 
 
 class OperatorSignInDialog(QDialog):

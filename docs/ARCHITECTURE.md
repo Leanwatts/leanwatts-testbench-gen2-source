@@ -322,7 +322,7 @@ When exporting:
 ## 5. Configuration and update channel
 
 - **`release_channel.json`.** Contents: `{schema:1, visibility:"public", owner:"tanuj-ui11",
-  repository:"leanwatts-testbench-gen2", manifest_asset:"update-manifest.json"}`. Validated by
+  repository:"leanwatts-testbench-gen2-source", manifest_asset:"update-manifest.json"}`. Validated by
   `github_auth.channel_config` (`:25-54`). A private channel additionally needs `repository_id` and
   `client_id` (GitHub App device flow). Per the publishing README, the repo/release has not been published.
 - **Update check is explicit only.** `check_configured` → `check_github` fetches

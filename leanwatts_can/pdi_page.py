@@ -7,13 +7,14 @@ worker thread; this page only shows state. Construction opens nothing.
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QPushButton, QScrollArea, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -21,7 +22,13 @@ from . import theme
 from .operator_signin import SignedInBar
 from .pdi.recipe import FIELDS as RECIPE_FIELDS
 from .pdi_controller import PHASES, PHASE_TITLES, phase_key
+from . import pdi_worklist
+from . import work_order_list as wol
+from .session_page import WorkOrderCombo, _FetchJob
 from .worklist import Worklist
+
+WORK_ORDER_TEXT = re.compile(r"WO-S[0-9]{5}", re.IGNORECASE)
+AUTO_LOAD_MS = 450  # wait for the operator to stop typing before asking Ops for the serials
 
 EFFICIENCY_NOTE = "Efficiency unverified (PF sign not yet checked on the bench)"
 STAGES = (("pre_potting", "Pre-potting"), ("post_potting", "Post-potting"))
@@ -135,26 +142,49 @@ class RecipeDialog(QDialog):
 
 
 class RangeDialog(QDialog):
-    def __init__(self, first, last, parent=None):
+    def __init__(self, first, last, parent=None, bounds=None):
         super().__init__(parent)
         self.setWindowTitle("Edit range")
         body = QVBoxLayout(self)
         body.addWidget(caption("Last four digits of the AKASA serial that belong to this work order. "
                                "Range changes are kept in the session history."))
         form = QFormLayout()
+        self.bounds = bounds  # the first and last unit Ops lists; a hint only, any 1-9999 range may be chosen
         self.first = QSpinBox()
-        self.first.setRange(1, 100)
+        self.first.setRange(1, 9999)
         self.first.setValue(first)
         self.last = QSpinBox()
-        self.last.setRange(1, 100)
+        self.last.setRange(1, 9999)
         self.last.setValue(last)
         form.addRow("First", self.first)
         form.addRow("Last", self.last)
         body.addLayout(form)
+        self.hint = QLabel("")
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet(f"color: {theme.WARNING};")
+        body.addWidget(self.hint)
+        self.first.valueChanged.connect(self._update_hint)
+        self.last.valueChanged.connect(self._update_hint)
+        self._update_hint()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         body.addWidget(buttons)
+
+
+    def _update_hint(self, *_):
+        self.hint.setText(range_hint(self.bounds, self.first.value(), self.last.value()))
+
+
+def range_hint(bounds, first, last):
+    """Visible warning when the chosen range reaches outside the units Ops lists ('' when inside or unknown)."""
+    if not bounds:
+        return ""
+    low, high = bounds
+    if first < low or last > high:
+        return (f"Outside the units Ops lists for this work order ({int(low):04d}\u2013{int(high):04d}). "
+                "Each OEM serial is still checked against the Ops list when scanned.")
+    return ""
 
 
 class DispatchDateDialog(QDialog):
@@ -177,14 +207,39 @@ class DispatchDateDialog(QDialog):
 
 
 class PdiPage(QWidget):
-    def __init__(self, controller, client_provider, parent=None):
+    _worklist_loaded = Signal(int, str, object, object, str)  # generation, reference, worklist, tested count, error
+    _orders_loaded = Signal(int, object, str)                 # generation, rows, note
+
+    def __init__(self, controller, client_provider, parent=None, data_dir=None):
         super().__init__(parent)
         self.setObjectName("Root")
         self.controller = controller
-        # Injected by the app: fetch_worklist(wo_ref) -> bench API payload (raises ValueError with a plain message).
+        # Injected by the app: fetch_worklist(wo_ref) -> Ops serial list (raises ValueError with a plain message).
         self.fetch_worklist = None
+        # fetch_work_orders() -> the dropdown list; fetch_pdi_results(wo_ref) -> Ops PDI results (optional, for the tested count).
+        self.fetch_work_orders = None
+        self.fetch_pdi_results = None
+        self._wo_cache = wol.WorkOrderCache(data_dir) if data_dir is not None else None
         self._worklist = None
         self._worklist_ref = ""
+        self._last_wo_text = ""
+        self._sync_note = ""
+        self._loading_ref = ""
+        self._worklist_generation = 0
+        self._orders_generation = 0
+        self._orders_refreshing = False
+        self._orders_shown = False
+        self._closing = False
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._orders_pool = QThreadPool(self)
+        self._orders_pool.setMaxThreadCount(1)
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.setInterval(AUTO_LOAD_MS)
+        self._auto_timer.timeout.connect(self._download)
+        self._worklist_loaded.connect(self._worklist_done)
+        self._orders_loaded.connect(self._orders_done)
         self._load_ports = []
         self._eic_ports = []
         self._last_result = None
@@ -252,11 +307,21 @@ class PdiPage(QWidget):
         session.body.addWidget(self.mode_note)
         form = QFormLayout()
         wo_row = QHBoxLayout()
-        self.work_order = QLineEdit()
+        self.work_order = WorkOrderCombo()
         self.work_order.setPlaceholderText("WO-S00479")
-        self.work_order.textChanged.connect(self._work_order_edited)
+        self.work_order.setMinimumHeight(34)
+        self.work_order.lineEdit().textChanged.connect(self._work_order_edited)
         wo_row.addWidget(self.work_order, 1)
-        self.download_button = QPushButton("Download serials")
+        self.refresh_work_orders_button = QPushButton()
+        self.refresh_work_orders_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
+        self.refresh_work_orders_button.setFixedWidth(40)
+        self.refresh_work_orders_button.setAccessibleName("Refresh work orders")
+        self.refresh_work_orders_button.setMinimumHeight(34)
+        self.refresh_work_orders_button.setToolTip("Reload the work-order list from the dashboard")
+        self.refresh_work_orders_button.clicked.connect(self.refresh_work_orders)
+        wo_row.addWidget(self.refresh_work_orders_button)
+        self.download_button = QPushButton("Reload serials")
+        self.download_button.setToolTip("Ask Ops for this work order's serial list again")
         self.download_button.clicked.connect(self._download)
         wo_row.addWidget(self.download_button)
         self.work_order_row = QWidget()
@@ -271,11 +336,17 @@ class PdiPage(QWidget):
         self.last_spin = QSpinBox()
         self.last_spin.setRange(1, 100)
         self.last_spin.setValue(100)
+        self.first_spin.valueChanged.connect(self._update_range_hint)
+        self.last_spin.valueChanged.connect(self._update_range_hint)
         range_row.addWidget(self.first_spin)
         range_row.addWidget(QLabel("to"))
         range_row.addWidget(self.last_spin)
         range_row.addStretch(1)
         form.addRow("Serial positions (last 4 digits)", range_row)
+        self.range_hint = QLabel("")
+        self.range_hint.setWordWrap(True)
+        self.range_hint.setStyleSheet(f"color: {theme.WARNING};")
+        form.addRow("", self.range_hint)
         self.stage = QComboBox()
         self.stage.setMinimumHeight(36)
         for value, label in STAGES:
@@ -454,6 +525,11 @@ class PdiPage(QWidget):
         banner_row.addStretch(1)
         self.send_status = caption("")
         banner_row.addWidget(self.send_status)
+        self.retry_button = QPushButton("Retry")
+        self.retry_button.setToolTip("Send the results that did not reach Ops again")
+        self.retry_button.clicked.connect(self.controller.retry_sync)
+        self.retry_button.hide()
+        banner_row.addWidget(self.retry_button)
         result.body.addLayout(banner_row)
         self.result_detail = caption("")
         result.body.addWidget(self.result_detail)
@@ -508,6 +584,7 @@ class PdiPage(QWidget):
         for widget in (self.work_order_row, self.work_order_label):
             widget.setVisible(wo)
         self.worklist_status.setVisible(wo)
+        self._apply_range_state()
         self.mode_note.setText("Results are sent to the dashboard against the work order. The OEM serial is required for each unit."
                                if wo else "A separate history with no work order. Results stay on this station and are not sent to the dashboard.")
 
@@ -540,6 +617,9 @@ class PdiPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not self._orders_shown:
+            self._orders_shown = True
+            self.refresh_work_orders()
         if self.stack.currentIndex() == 0:
             self.refresh_start()
 
@@ -602,31 +682,140 @@ class PdiPage(QWidget):
         tile.value.setStyleSheet(f"font-size: 20px; color: {theme.status_color(mapped).name()};")
 
     # ------------------------------------------------------------------ start screen actions
-    def _work_order_edited(self):
-        if self._worklist and self.work_order.text().strip().upper() != self._worklist_ref:
+    def _work_order_edited(self, *_):
+        text = self.work_order.text().strip().upper()
+        if text == self._last_wo_text:
+            return  # nothing actually changed (a list refresh must not restart the download)
+        self._last_wo_text = text
+        if self._worklist is not None and text != self._worklist_ref:
             self._worklist = None
-            self.worklist_status.setText("Work order changed. Download its serials again.")
+        self._worklist_generation += 1  # an answer for the old text no longer applies
+        self._loading_ref = ""
+        self._auto_timer.stop()
+        if WORK_ORDER_TEXT.fullmatch(text):
+            if self._worklist is None:
+                self.worklist_status.setText(f"Asking Ops for the serials of {text}…")
+                self._auto_timer.start()
+        else:
+            self.worklist_status.setText("Pick a work order, or type its number (for example WO-S00479). "
+                                         "Its serials come from Ops." if text else "")
+        self._apply_range_state()
+
+    def _apply_range_state(self):
+        """Work-order mode: the range is Ops's list and can only be narrowed inside it. Individual: free default range."""
+        wo = self.mode == "wo"
+        ready = self._worklist is not None
+        if wo and ready:
+            self.first_spin.setRange(1, 9999)  # prefilled from Ops, not clamped: a hint shows when it leaves Ops's units
+            self.last_spin.setRange(1, 9999)
+            self.first_spin.setEnabled(True)
+            self.last_spin.setEnabled(True)
+        elif wo:
+            self.first_spin.setEnabled(False)
+            self.last_spin.setEnabled(False)
+        else:
+            self.first_spin.setRange(1, 100)
+            self.last_spin.setRange(1, 100)
+            self.first_spin.setEnabled(True)
+            self.last_spin.setEnabled(True)
+        self._update_range_hint()
+
+    def _update_range_hint(self, *_):
+        bounds = None
+        if self.mode == "wo" and self._worklist is not None:
+            found = pdi_worklist.facts(self._worklist)
+            bounds = (found.first, found.last)
+        self.range_hint.setText(range_hint(bounds, self.first_spin.value(), self.last_spin.value()))
 
     def _download(self):
-        reference = self.work_order.text().strip()
+        """Ask Ops for the typed work order's serial list. Runs on a worker; the answer returns by signal."""
+        self._auto_timer.stop()
+        reference = self.work_order.text().strip().upper()
         if not reference:
             self.worklist_status.setText("Enter a work order number first.")
             return
         if self.fetch_worklist is None:
-            self.worklist_status.setText("Set up the dashboard in Settings first.")
-            return
-        try:
-            payload = self.fetch_worklist(reference)
-            self._worklist = Worklist.from_contract(payload)
-        except ValueError as exc:
             self._worklist = None
-            self.worklist_status.setText(str(exc))
+            self.worklist_status.setText("Ops is not set up on this station (Settings > Dashboard), so a work-order "
+                                         "session cannot start. Individual test is still available.")
             return
-        self._worklist_ref = self.work_order.text().strip().upper()
-        count = len(self._worklist.serials)
-        self.work_order.setText(self._worklist.wo_number)
-        self._worklist_ref = self._worklist.wo_number
-        self.worklist_status.setText(f"{count} serial numbers downloaded for {self._worklist.wo_number}.")
+        self._worklist = None
+        self._worklist_generation += 1
+        generation, fetch, pdi_results = self._worklist_generation, self.fetch_worklist, self.fetch_pdi_results
+        self._loading_ref = reference
+        self.worklist_status.setText(f"Asking Ops for the serials of {reference}…")
+        self._apply_range_state()
+
+        def work():
+            worklist = Worklist.from_contract(fetch(reference))
+            tested = None
+            if pdi_results is not None and worklist.serials:
+                try:
+                    tested = pdi_worklist.pdi_tested_count(pdi_results(reference), worklist)
+                except Exception:
+                    tested = None  # the count is extra information; the serial list is what matters
+            return worklist, tested
+
+        def deliver(result, error):
+            worklist, tested = result if result else (None, None)
+            self._worklist_loaded.emit(generation, reference, worklist, tested, error)
+
+        self._pool.start(_FetchJob(work, deliver))
+
+    def _worklist_done(self, generation, reference, worklist, tested, error):
+        if generation != self._worklist_generation or self._closing:
+            return
+        self._loading_ref = ""
+        if error or worklist is None:
+            self._worklist = None
+            self.worklist_status.setText(f"Ops could not be reached for {reference}: {error or 'no list returned'}. "
+                                         "A work-order session needs its serials from Ops. Press Reload serials to try again, "
+                                         "or use Individual test.")
+            self._apply_range_state()
+            return
+        found = pdi_worklist.facts(worklist)
+        if not found.usable:
+            self._worklist = None
+            self.worklist_status.setText(f"Ops lists no serials for {reference}, so a work-order session cannot start. "
+                                         "Check the work order in Ops, or use Individual test.")
+            self._apply_range_state()
+            return
+        self._worklist, self._worklist_ref = worklist, worklist.wo_number.upper()
+        self._apply_range_state()
+        if self.mode == "wo":
+            self.first_spin.setValue(found.first)  # prefilled from Ops: lowest and highest unit sequence
+            self.last_spin.setValue(found.last)
+        tested_text = (f"{tested} already PDI-tested" if tested is not None else "PDI-tested count not available from Ops")
+        self.worklist_status.setText(f"{worklist.wo_number}: Ops lists {found.units} unit{'s' if found.units != 1 else ''} "
+                                     f"(positions {found.first:04d}–{found.last:04d}) · {tested_text}.")
+
+    # --- work-order dropdown (same list, cache and widget as the Session tab) ---
+    def refresh_work_orders(self):
+        if self._closing or self._orders_refreshing:
+            return
+        self._orders_refreshing = True
+        self._orders_generation += 1
+        generation, fetch, cache = self._orders_generation, self.fetch_work_orders, self._wo_cache
+        self.refresh_work_orders_button.setEnabled(False)
+
+        def work():
+            return wol.load_work_orders(fetch, cache)
+
+        def deliver(result, error):
+            rows, note, _fresh = result if result else ([], "Could not refresh the work-order list.", False)
+            self._orders_loaded.emit(generation, rows, note)
+
+        self._orders_pool.start(_FetchJob(work, deliver))
+
+    def _orders_done(self, generation, rows, note):
+        if generation != self._orders_generation:
+            return
+        self._orders_refreshing = False
+        self.refresh_work_orders_button.setEnabled(True)
+        if self._closing:
+            return
+        self.work_order.set_entries(wol.build_entries(list(rows), datetime.now().astimezone()), note)
+        self.work_order.setToolTip(note)
 
     def _find_eic(self):
         service = self.controller.service
@@ -707,8 +896,12 @@ class PdiPage(QWidget):
             if not reference:
                 self.start_error.setText("Enter the work order number.")
                 return
-            if self._worklist is None or self._worklist.wo_number != reference:
-                self.start_error.setText("Download this work order's serials first, so each OEM serial can be checked.")
+            if self._loading_ref:
+                self.start_error.setText("Ops is still sending this work order's serials. Wait a moment.")
+                return
+            if self._worklist is None or self._worklist.wo_number.upper() != reference:
+                self.start_error.setText("This work order's serials from Ops are not loaded, so a work-order session cannot "
+                                         "start. Press Reload serials, or use Individual test.")
                 return
             worklist = self._worklist.to_dict()
         first, last = self.first_spin.value(), self.last_spin.value()
@@ -785,16 +978,56 @@ class PdiPage(QWidget):
                 self.table.setItem(index, column, item)
         self._queue_status()
 
+    def reset_person_state(self):
+        """After sign-out: nothing typed or shown for the last person stays (work order, serials, results, sync note)."""
+        self._auto_timer.stop()
+        self._worklist_generation += 1
+        self._worklist, self._worklist_ref, self._loading_ref = None, "", ""
+        self._sync_note = ""
+        self.work_order.setText("")
+        self._last_wo_text = ""
+        self.worklist_status.setText("")
+        self.start_error.clear()
+        self.akasa_serial.clear()
+        self.oem_serial.clear()
+        self.scan_status.setText("")
+        self.send_status.setText("")
+        self.result_banner.setText("No test yet")
+        self.first_spin.setValue(1)
+        self.last_spin.setValue(100)
+        self._apply_range_state()
+
+    def show_sync_note(self, text):
+        """Why the last Retry sent nothing (paused, busy...); cleared by the next Retry that goes through."""
+        self._sync_note = str(text or "")
+        self._queue_status()
+
     def _queue_status(self):
         session = self.controller.session
         if session is None or session.mode != "wo":
             self.send_status.setText("")
+            self.retry_button.hide()
             return
-        queued, dead = self.controller.queued_count(), self.controller.dead_count()
-        text = f"{queued} waiting to send to the dashboard" if queued else "Dashboard up to date"
-        if dead:
-            text += f" · {dead} refused (see Settings > Dashboard)"
+        status = self.controller.sync_status()
+        parts = []
+        if status["dead"]:
+            parts.append(f"{status['dead']} refused by Ops")
+        if status["failed"]:
+            parts.append(f"{status['failed']} failed to send, retrying")
+        if status["queued"]:
+            parts.append(f"{status['queued']} queued to send")
+        if parts:
+            text = "Ops sync: " + " · ".join(parts)
+            if status["error"] and (status["dead"] or status["failed"]):
+                text += f" ({status['error']})"
+        elif status["sent"]:
+            text = f"Ops sync: all {status['sent']} result{'s' if status['sent'] != 1 else ''} sent"
+        else:
+            text = "Ops sync: nothing sent yet"
+        if self._sync_note:
+            text += " · " + self._sync_note
         self.send_status.setText(text)
+        self.retry_button.setVisible(bool(status["dead"] or status["failed"]))
 
     def _akasa_entered(self):
         if self.oem_serial.isEnabled() and not self.oem_serial.text().strip() and self.controller.session.mode == "wo":
@@ -944,7 +1177,8 @@ class PdiPage(QWidget):
         session = self.controller.session
         if session is None or self.controller.busy:
             return
-        dialog = RangeDialog(int(session.range[0]), int(session.range[1]), self)
+        bounds = pdi_worklist.bounds_of(session.worklist) if getattr(session, "worklist", None) else None
+        dialog = RangeDialog(int(session.range[0]), int(session.range[1]), self, bounds=bounds)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
@@ -999,4 +1233,6 @@ class PdiPage(QWidget):
                      lambda sid, path: self.controller.service.export_backup(sid, path))
 
     def dispose(self):
+        self._closing = True
+        self._auto_timer.stop()
         self.controller.dispose()

@@ -11,6 +11,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can import auto_report
 from leanwatts_can.auto_report import maybe_queue_report
 from leanwatts_can.outbox import Outbox, report_client_id

@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel,
-    QMainWindow, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
+    QMainWindow, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 from . import theme
 from .automation import AutomationSettings
 from .bench_session import BenchSession
@@ -27,6 +27,9 @@ from .firmware_controller import FirmwareController
 from .production_flow import validate_test_recipe
 from .session_history import SessionHistoryPage
 from .station_identity import close_foreign_session
+from . import current_operator
+from .operator_signin import SignIn
+from .startup_gate import run_startup_gate
 from .update_settings import UpdateSettingsPage
 from .dashboard_client import DashboardError
 from .auto_report import maybe_queue_report
@@ -54,7 +57,6 @@ class CalibrationWindow(QMainWindow):
         self.setMinimumSize(1040, 680)
         self.resize(1400, 900)
         self.session_store = SessionStore(self.data_dir)
-        self._upgrade_notice = self._close_foreign_session()
         self.dashboard_settings = DashboardSettings(self.data_dir)
         self.outbox = Outbox(self.data_dir / "outbox")
         self.outbox_service = OutboxService(self.outbox, self.dashboard_settings.client,
@@ -63,9 +65,6 @@ class CalibrationWindow(QMainWindow):
         self.pdi_outbox_service = PdiOutboxService(self.pdi_outbox, self.dashboard_settings.client,
                                                    busy_check=self._update_busy)
         self._build()
-        if self._upgrade_notice:
-            self.operator_page.stage.setText("Earlier session closed")
-            self.operator_page.detail.setText(self._upgrade_notice)
         self.outbox_service.start()
         self.pdi_outbox_service.start()
         # Only the real start-up (main) adds the bundled recipes; windows built by tests do not.
@@ -95,6 +94,14 @@ class CalibrationWindow(QMainWindow):
         self.mode_badge = theme.pill("LIVE BENCH", theme.ACCENT)
         header.addWidget(self.mode_badge)
         header.addWidget(theme.pill(VERSION, theme.MUTED))
+        self.user_label = QLabel("Not signed in")
+        self.user_label.setObjectName("Caption")
+        header.addWidget(self.user_label)
+        self.sign_out_button = QPushButton("Sign out")
+        self.sign_out_button.setToolTip("Return to the sign-in screen. Not possible while a session, test, firmware job or PDI run is active.")
+        self.sign_out_button.clicked.connect(self.sign_out)
+        self.sign_out_button.setVisible(False)
+        header.addWidget(self.sign_out_button)
         layout.addLayout(header)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
@@ -109,8 +116,13 @@ class CalibrationWindow(QMainWindow):
         self.pdi_controller = PdiController(self._make_pdi_service, outbox=self.pdi_outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"],
             guard=lambda: self._workspace_busy_reason("pdi"), parent=self)
-        self.pdi_page = PdiPage(self.pdi_controller, self.dashboard_settings.client)
+        self.pdi_page = PdiPage(self.pdi_controller, self.dashboard_settings.client, data_dir=self.data_dir)
         self.pdi_page.fetch_worklist = self.fetch_worklist
+        self.pdi_page.fetch_work_orders = self.fetch_work_orders
+        self.pdi_page.fetch_pdi_results = self.fetch_pdi_results
+        self.pdi_controller.retry_requested.connect(self.pdi_outbox_service.poll_now)
+        self.pdi_outbox_service.retry_message.connect(self.pdi_page.show_sync_note)
+        self.pdi_page.signin.changed.connect(self._pdi_signin_changed)
         self.history_page = SessionHistoryPage(self.data_dir, self.session_store, outbox=self.outbox,
             station_name=lambda: self.dashboard_settings.settings()["station_name"])
         self.update_page = UpdateSettingsPage(self.data_dir, busy_check=self._update_busy,
@@ -164,17 +176,96 @@ class CalibrationWindow(QMainWindow):
         self.update_page.install_started.connect(self.close)
         self.tabs.currentChanged.connect(self._tab_changed)
 
-    def _close_foreign_session(self):
-        """Upgrade from 1.1.16: close a session a named operator left open (see station_identity). Returns a notice or ''."""
+    def _close_foreign_session(self, person):
+        """After sign-in: keep an open calibration session only if this person started it; close any other
+        person's (see station_identity). Returns a notice or ''."""
         try:
-            closed = close_foreign_session(self.session_store)
+            closed = close_foreign_session(self.session_store, person.employee_id or person.name)
         except Exception as exc:
-            return "A session left open by an earlier version could not be closed: " + str(exc)
+            return "A session left open by someone else could not be closed: " + str(exc)
         if not closed:
             return ""
-        owner = (closed.get("operator") or {}).get("id", "")
-        return (f"A session left open by operator {owner} was closed when this version started. "
+        owner = (closed.get("operator") or {}).get("name") or (closed.get("operator") or {}).get("id", "")
+        return (f"An open session was closed because it was started by another person ({owner}). "
                 "Its attempts keep their recorded results; the report is in History reports.")
+
+    def _reset_person_state(self):
+        """After sign-out nothing of the last person stays on screen: scan fields, report text, PDI work order."""
+        page = self.operator_page
+        page.serial.clear()
+        page._last_report = None
+        page.report_status.setText("")
+        page.stage.setText("Signed out")
+        page.detail.setText("")
+        self.pdi_page.reset_person_state()
+
+    # ---- who is signed in (Ops sign-in at start-up; see startup_gate.py and current_operator.py)
+    def run_gate(self):
+        """Ask for the Ops sign-in. True when a verified person is now signed in, False when they chose Quit."""
+        ok = run_startup_gate(self)
+        self._signed_in_changed()
+        return ok
+
+    def _signed_in_changed(self):
+        person = current_operator.current_person()
+        self.user_label.setText("Signed in: " + (f"{person.name} ({person.employee_id})" if person and person.employee_id
+                                                  else person.name) if person else "Not signed in")
+        self.sign_out_button.setVisible(person is not None)
+        notice = self._close_foreign_session(person) if person else ""
+        if person:
+            self.operator_page._session = self.session_store.active()
+            self.operator_page.refresh()
+            if notice:
+                self.operator_page.stage.setText("Earlier session closed")
+                self.operator_page.detail.setText(notice)
+        self._syncing_bar = True
+        try:
+            self.pdi_page.signin.set_sign_in(SignIn(person) if person else None)
+        finally:
+            self._syncing_bar = False
+        self.test_page.identity.set_operator(None)
+        self.firmware_page.identity.set_operator(None)
+
+    def _sign_out_blocked_reason(self):
+        if self.operator_page.busy or self.session_store.is_open():
+            return "Save and exit or end the calibration session before signing out."
+        if self.test_controller.busy:
+            return "Wait for the test program to finish before signing out."
+        if self.firmware_controller.busy:
+            return "Wait for firmware programming to finish before signing out."
+        if self.pdi_controller.busy or self.pdi_page.signin.locked:
+            return "Save and exit or end the PDI session before signing out."
+        return ""
+
+    def _pdi_signin_changed(self):
+        if getattr(self, "_syncing_bar", False) or self.pdi_page.signin.sign_in is not None:
+            return
+        if current_operator.is_signed_in():  # Sign out was pressed on the PDI bar
+            QTimer.singleShot(0, self.sign_out)
+
+    def sign_out(self):
+        """Back to the sign-in gate (the window is hidden until someone signs in). Blocked while anything is running."""
+        reason = self._sign_out_blocked_reason()
+        if reason:
+            self._signed_in_changed()
+            QMessageBox.information(self, "Sign out", reason)
+            return False
+        current_operator.clear()
+        self._signed_in_changed()
+        self._reset_person_state()
+        self.hide()
+        try:
+            ok = self.run_gate()
+        except Exception:
+            ok = False  # whatever went wrong, nobody gets back in: the app exits cleanly
+        if ok:
+            self.show()
+            return True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+        return False
 
     def _tab_changed(self, index):
         if self.tabs.widget(index) is self.history_page:
@@ -205,6 +296,13 @@ class CalibrationWindow(QMainWindow):
         Raises ValueError with an operator-facing message."""
         try:
             return self.dashboard_settings.client().work_order_serials(wo_ref)
+        except DashboardError as exc:
+            raise ValueError(exc.message) from None
+
+    def fetch_pdi_results(self, wo_ref):
+        """Ops's latest PDI result per serial for one work order (for the already-tested count). Background job."""
+        try:
+            return self.dashboard_settings.client().pdi_results(wo_ref)
         except DashboardError as exc:
             raise ValueError(exc.message) from None
 
@@ -437,6 +535,13 @@ def main(argv=None):
     except Exception as exc:
         QMessageBox.critical(None, "Could not open station", str(exc))
         return 1
+    # Only the real start-up asks for the Ops sign-in; windows built by tests do not. (--preview is a
+    # screenshot that closes itself and has no one to sign in.)
+    if not args.preview and not window.run_gate():
+        window.close()
+        for lock in reversed(locks):
+            lock.unlock()
+        return 0
     if not args.simulation:
         window.legacy_page.mode_select.setCurrentIndex(2)
     else:

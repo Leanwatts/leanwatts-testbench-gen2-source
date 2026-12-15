@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication, QScrollArea
 
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can import theme
 from leanwatts_can.automation import AutomationEngine
 from leanwatts_can.core import Recipe

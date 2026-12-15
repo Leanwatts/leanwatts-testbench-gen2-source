@@ -7,6 +7,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtWidgets import QApplication
+from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
 from leanwatts_can.core import DEVICE_SETTING_SCALES, Recipe
 from leanwatts_can.gui import CalibrationWindow
 
