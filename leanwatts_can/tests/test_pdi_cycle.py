@@ -285,7 +285,7 @@ class CycleTests(PdiTestCase):
         p = r.to_dashboard_payload()
         self.assertEqual(p["client_result_id"], r.attempt_id)
         self.assertEqual((p["work_order"], p["serial"], p["akasa_serial"], p["stage"], p["attempt"], p["result"]),
-                         ("WO-S00479-1", OEM, SERIAL, "pre_potting", 1, "pass"))
+                         ("WO-S00479-1", OEM, SERIAL, "pdi", 1, "pass"))
         self.assertEqual(p["operator"], {"name": "Test Operator", "employee_id": "LW-131", "method": "password"})
         self.assertEqual(set(p["measurements"]), {"ocv_v", "v53", "v55", "cutoff_v", "peak_a", "max_power_w",
                                                   "efficiency_pct", "efficiency_validated"})

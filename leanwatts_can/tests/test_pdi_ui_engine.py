@@ -115,9 +115,9 @@ class PdiEngineIntegrationTests(unittest.TestCase):
     def test_unknown_oem_serial_is_refused_before_any_load_command(self):
         self.page.akasa_serial.setText("25A712260001SB50AL")
         self.page.oem_serial.setText("WO-S00479-9-999")
-        self.page._start_attempt()
+        self.page._start_attempt()  # asks Ops once for a newer list (the unit may have been added after the session began)
+        self.assertTrue(wait_for(self.app, lambda: "not a unit" in self.page.scan_status.text()))
         self.assertFalse(self.controller.busy)
-        self.assertIn("not a unit", self.page.scan_status.text())
         self.assertEqual(self.bench.loads, [])
 
     def test_save_exit_and_resume_keep_the_session_and_use_the_signed_in_operator(self):

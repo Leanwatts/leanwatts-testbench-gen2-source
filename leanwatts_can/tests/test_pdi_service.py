@@ -32,18 +32,40 @@ class SessionTests(PdiTestCase):
     def test_open_validates_and_lists(self):
         b = self.bench()
         with self.assertRaises(ValueError):
-            b.session(stage="mid")
+            b.session(stage="mid")  # an unknown stage is still refused
         with self.assertRaises(ValueError):
             b.session(first=5, last=2)
         with self.assertRaises(ValueError):
             b.session(work_order="")
         s = b.session()
-        self.assertEqual((s.mode, s.work_order, s.stage, s.range), ("wo", "WO-S00479-1", "pre_potting", (1, 100)))
+        self.assertEqual((s.mode, s.work_order, s.stage, s.range), ("wo", "WO-S00479-1", "pdi", (1, 100)))
         self.assertEqual(s.operator.label(), "Test Operator (LW-131)")
         with self.assertRaises(ValueError):
-            b.session()  # same WO and stage already open
-        b.session(stage="post_potting")  # other stage is separate
+            b.session()  # one PDI per work order: no second session while one is open
+        self.assertEqual(len(b.svc.list_sessions()), 1)
+        s.end()
+        b.session()  # after it is closed, a new one may open
         self.assertEqual(len(b.svc.list_sessions()), 2)
+
+    def test_old_potting_stage_sessions_still_open_and_block_a_second_one(self):
+        b = self.bench()
+        s = b.session(stage="post_potting")  # what an earlier version saved
+        self.assertEqual(s.stage, "post_potting")
+        with self.assertRaises(ValueError):
+            b.session()  # the new single stage does not open beside the old session for the same work order
+
+    def test_units_added_on_ops_after_the_session_started_are_adopted(self):
+        b = self.bench()
+        s = b.session()
+        oem = "WO-S00479-1-101"
+        self.assertEqual(s.scan("", oem).status, "oem_not_in_work_order")
+        newer = {"wo_number": "WO-S00479-1", "serials": [{"serial": f"WO-S00479-1-{n:03d}", "line_seq": n} for n in range(1, 103)]}
+        self.assertFalse(s.adopt_worklist(newer, "WO-S00479-1-999"))  # not on the new list either: still refused
+        self.assertTrue(s.adopt_worklist(newer, oem))
+        self.assertEqual(s.range, (1, 101))  # grown to take in the new unit only
+        self.assertEqual(s.scan("", oem).status, "ok")
+        self.assertEqual(s.scan("", "WO-S00479-1-102").status, "out_of_range")  # the other new one is not silently allowed
+        self.assertTrue(any(c.get("why") for c in s._row["changes"]))
 
     def test_resume_and_end(self):
         b = self.bench()

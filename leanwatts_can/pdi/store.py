@@ -98,10 +98,11 @@ class Store:
         with self._lock:
             self.db.execute(f"UPDATE sessions SET {','.join(cols)} WHERE id=?", (*vals, sid))
 
-    def open_wo_session(self, work_order, stage):
+    def open_wo_session(self, work_order, stage=None):
+        """The open session for a work order. Stage is ignored: there is one PDI per work order now."""
         with self._lock:
-            r = self.db.execute("SELECT id FROM sessions WHERE mode='wo' AND ended_at IS NULL AND upper(work_order)=upper(?) "
-                                "AND stage=?", (work_order, stage)).fetchone()
+            r = self.db.execute("SELECT id FROM sessions WHERE mode='wo' AND ended_at IS NULL AND upper(work_order)=upper(?)",
+                                (work_order,)).fetchone()
             return r["id"] if r else None
 
     # -------------------------------------------------------------- attempts

@@ -76,7 +76,7 @@ class PdiPageTests(unittest.TestCase):
         self.page._set_mode("individual")
         self.assertTrue(self.page.work_order_row.isHidden())
         self.assertIn("not sent to the dashboard", self.page.mode_note.text())
-        self.assertEqual(self.page.stage.currentData(), "pre_potting")
+        self.assertFalse(hasattr(self.page, "stage"), "no pre/post-potting choice any more")
 
     def test_work_order_session_needs_the_serial_list(self):
         self.page.work_order.setText("WO-S00479")
@@ -88,11 +88,29 @@ class PdiPageTests(unittest.TestCase):
         self.start_wo(1, 5)
         session = self.controller.session
         self.assertEqual(self.page.stack.currentIndex(), 1)
-        self.assertEqual((session.mode, session.work_order, session.stage, session.range), ("wo", "WO-S00479", "pre_potting", (1, 5)))
+        self.assertEqual((session.mode, session.work_order, session.stage, session.range), ("wo", "WO-S00479", "pdi", (1, 5)))
         self.assertEqual(session.operator.employee_id, "LW-131")
         self.assertEqual(len(session.worklist["serials"]), 5)
         self.assertIn("WO-S00479", self.page.session_title.text())
         self.assertFalse(self.page.signin.button.isEnabled())  # operator cannot change mid-session
+
+    def test_a_unit_added_on_ops_after_the_session_started_is_found_by_asking_Ops_again(self):
+        self.start_wo(1, 5)
+        asked = []
+        self.page.fetch_worklist = lambda ref: asked.append(ref) or worklist_payload(ref, 7)
+        self.page.akasa_serial.setText("25A712260006SB50AL")
+        self.page.oem_serial.setText("WO-S00479-1-006")
+        self.page._start_attempt()
+        self.assertTrue(wait_for(self.app, lambda: self.controller.session.calls))
+        self.assertTrue(wait_for(self.app, lambda: not self.controller.busy))
+        self.assertEqual(asked, ["WO-S00479"])
+        self.assertEqual(self.controller.session.calls[0][1], "WO-S00479-1-006")
+        # A serial Ops does not list either is refused once, not asked about again and again.
+        self.page.oem_serial.setText("WO-S00479-1-099")
+        self.page._start_attempt()
+        self.assertTrue(wait_for(self.app, lambda: len(asked) == 2))
+        self.assertTrue(wait_for(self.app, lambda: "not a unit" in self.page.scan_status.text()))
+        self.assertEqual(len(self.controller.session.calls), 1)
 
     def test_individual_session_has_no_work_order(self):
         self.page._set_mode("individual")

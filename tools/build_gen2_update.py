@@ -41,6 +41,10 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.10
+- Gen-1 PDI: the Pre-potting / Post-potting choice is gone. A work order has one PDI session, and results go to Ops as a single "PDI" stage. Sessions saved by an earlier version still open, resume and export.
+- Gen-1 PDI: a charger added on Ops after a session started (for example the replacement for a written-off unit, WO-S00471-1-301) is no longer refused as "not a unit of the work order". The bench asks Ops for the latest serial list, takes the new unit in and widens the range to include it, then carries on with the test.
+
 WHAT IS NEW IN 1.2.9
 - Gen-1 PDI: a charger that is still ramping its current up at the 53 V or 55 V step no longer stops the test with "UNREG not cleared". The test now waits for regulation for up to 100 seconds, never counts UNREG readings as stable, and still stops at once on a protection fault. If UNREG never clears it ends as REVIEW and says how long it waited.
 

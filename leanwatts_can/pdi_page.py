@@ -35,7 +35,6 @@ WORK_ORDER_TEXT = re.compile(r"WO-S[0-9]{5}", re.IGNORECASE)
 AUTO_LOAD_MS = 450  # wait for the operator to stop typing before asking Ops for the serials
 
 EFFICIENCY_NOTE = "PF = AC W / (V × A) · Efficiency uses measured AC watts"
-STAGES = (("pre_potting", "Pre-potting"), ("post_potting", "Post-potting"))
 TABLE_COLUMNS = ("Seq", "AKASA serial", "OEM serial", "OCV V", "55 V V", "55 V A", "Cutoff V", "Peak A", "Result", "Attempts")
 MAX_PENDING_SHOWN = 30
 
@@ -309,9 +308,8 @@ class PdiReportsPage(QWidget):
                 self.records[sid] = item
                 label = item.get("work_order") or "Individual"
                 state = "Closed" if item.get("ended") else "Open"
-                stage = dict(STAGES).get(item.get("stage"), "")
                 when = str(item.get("created_at", sid))[:19].replace("T", " ")
-                self.sessions.addItem(f"{label}  ·  {stage}  ·  {when} UTC  ·  {state}", sid)
+                self.sessions.addItem(f"{label}  ·  {when} UTC  ·  {state}", sid)
             if previous in self.records:
                 self.sessions.setCurrentIndex(self.sessions.findData(previous))
             if not self.records:
@@ -349,6 +347,7 @@ class PdiReportsPage(QWidget):
 
 class PdiPage(QWidget):
     _worklist_loaded = Signal(int, str, object, object, str)  # generation, reference, worklist, tested count, error
+    _worklist_refreshed = Signal(object, str, str, str)  # new list, akasa serial, oem serial, error
     _orders_loaded = Signal(int, object, str)                 # generation, rows, note
 
     def __init__(self, controller, client_provider, parent=None, data_dir=None):
@@ -380,6 +379,8 @@ class PdiPage(QWidget):
         self._auto_timer.setInterval(AUTO_LOAD_MS)
         self._auto_timer.timeout.connect(self._download)
         self._worklist_loaded.connect(self._worklist_done)
+        self._worklist_refreshed.connect(self._refresh_done)
+        self._refresh_tried = None
         self._orders_loaded.connect(self._orders_done)
         self._load_ports = []
         self._eic_ports = []
@@ -489,11 +490,6 @@ class PdiPage(QWidget):
         self.range_hint.setWordWrap(True)
         self.range_hint.setStyleSheet(f"color: {theme.WARNING};")
         form.addRow("", self.range_hint)
-        self.stage = QComboBox()
-        self.stage.setMinimumHeight(36)
-        for value, label in STAGES:
-            self.stage.addItem(label, value)
-        form.addRow("Potting stage", self.stage)
         session.body.addLayout(form)
         self.worklist_status = caption("")
         session.body.addWidget(self.worklist_status)
@@ -821,12 +817,11 @@ class PdiPage(QWidget):
 
     @staticmethod
     def _title(session):
-        stage = dict(STAGES).get(session.stage, session.stage)
         head = session.work_order if session.mode == "wo" and session.work_order else "Individual test"
         if not session.range:
-            return f"{head} · {stage}"
+            return head
         first, last = session.range
-        return f"{head} · {stage} · {int(first):04d}–{int(last):04d}"
+        return f"{head} · {int(first):04d}–{int(last):04d}"
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -859,10 +854,9 @@ class PdiPage(QWidget):
             if item.get("ended"):
                 continue  # a closed session is read through exports and backups, not resumed
             head = item.get("work_order") if item.get("mode") == "wo" else "Individual test"
-            stage = dict(STAGES).get(item.get("stage"), item.get("stage") or "")
             when = str(item.get("created_at") or "")[:16].replace("T", " ")
             count = f"{item.get('tested', 0)} tested"
-            self.resume_combo.addItem(" · ".join(part for part in (head, stage, count, when) if part), item.get("id"))
+            self.resume_combo.addItem(" · ".join(part for part in (head, count, when) if part), item.get("id"))
         self.resume_button.setEnabled(self.resume_combo.count() > 0)
         if self.resume_combo.count() == 0:
             self.resume_combo.addItem("No saved sessions")
@@ -1205,7 +1199,7 @@ class PdiPage(QWidget):
             return
         try:
             self.controller.open_session(mode=mode, work_order=reference, first=first, last=last,
-                                         stage=self.stage.currentData(), operator=self.signin.operator, worklist=worklist)
+                                         operator=self.signin.operator, worklist=worklist)
         except ValueError as exc:
             self.start_error.setText(str(exc))
             return
@@ -1359,6 +1353,13 @@ class PdiPage(QWidget):
             self.scan_status.setText("Check both instruments first (Start screen: Check connection).")
             return
         scan = session.scan(akasa, oem)
+        if (scan.status in ("oem_not_in_work_order", "out_of_range") and session.mode == "wo" and session.work_order
+                and self.fetch_worklist is not None and self._refresh_tried != (session.id, oem)):
+            # The session holds the list Ops gave when it started. A unit added since (the replacement for a written-off
+            # charger) is not on it, so ask Ops again before telling the operator the serial is wrong.
+            self._refresh_tried = (session.id, oem)
+            self._refresh_worklist(session, akasa, oem)
+            return
         confirm = False
         if scan.status == "retest_needs_confirm":
             answer = QMessageBox.question(self, "Test again?", (scan.message or f"{oem} was already tested.")
@@ -1382,6 +1383,35 @@ class PdiPage(QWidget):
             self.scan_status.setText(error)
             return
         self.scan_status.setText("Test running. Keep the charger off until asked.")
+
+    def _refresh_worklist(self, session, akasa, oem):
+        self.scan_status.setText(f"{oem} is not on this session's list. Asking Ops for the latest serials…")
+        reference, fetch, emit = session.work_order, self.fetch_worklist, self._worklist_refreshed.emit
+
+        def work():
+            return Worklist.from_contract(fetch(reference))
+
+        def deliver(result, error):
+            emit(result, akasa, oem, error or "")
+
+        self._pool.start(_FetchJob(work, deliver))
+
+    def _refresh_done(self, worklist, akasa, oem, error):
+        session = self.controller.session
+        if self._closing or session is None:
+            return
+        if error or worklist is None:
+            self.scan_status.setText(f"{oem} is not on this session's list, and Ops could not be reached for a newer one: "
+                                     f"{error or 'no list returned'}.")
+            return
+        try:
+            found = session.adopt_worklist(worklist, oem)
+        except ValueError as exc:
+            self.scan_status.setText(str(exc))
+            return
+        if found:
+            self.scan_status.setText(f"{oem} was added on Ops after this session started. It is on the list now.")
+        self._start_attempt()
 
     def _on_active(self, active):
         in_scan = self.stack.currentIndex() == 1
