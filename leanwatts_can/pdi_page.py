@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 
 from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt, Signal
+import time
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
@@ -21,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .operator_signin import SignedInBar
+from .pdi_live import Chip, HeroTile, StageCell
+from .pdi_trace import PdiTrace
 from .pdi.recipe import FIELDS as RECIPE_FIELDS
 from .pdi_controller import PHASES, PHASE_TITLES, phase_key
 from . import pdi_worklist
@@ -35,6 +38,8 @@ EFFICIENCY_NOTE = "PF = AC W / (V × A) · Efficiency uses measured AC watts"
 STAGES = (("pre_potting", "Pre-potting"), ("post_potting", "Post-potting"))
 TABLE_COLUMNS = ("Seq", "AKASA serial", "OEM serial", "OCV V", "55 V V", "55 V A", "Cutoff V", "Peak A", "Result", "Attempts")
 MAX_PENDING_SHOWN = 30
+
+_tint = theme.rgba  # theme colour with an alpha, for the banner and reason tints
 
 
 def caption(value="", *, large=False):
@@ -379,6 +384,14 @@ class PdiPage(QWidget):
         self._load_ports = []
         self._eic_ports = []
         self._last_result = None
+        self._cur_stage = None       # the stage the engine reported as running
+        self._stage_started = {}     # stage key -> time.monotonic() when it began
+        self._stage_last = {}        # stage key -> last (volts, amps) seen while it ran
+        self._peak_a = None
+        self._recipe_limits = {}
+        self._stage_timer = QTimer(self)  # runs only while a test is active
+        self._stage_timer.setInterval(1000)
+        self._stage_timer.timeout.connect(self._tick_stage)
         self._instruments_ok = False  # set by a passing Check connection; required before a test starts
         self._build(client_provider)
         controller.phase.connect(self._on_phase)
@@ -567,6 +580,7 @@ class PdiPage(QWidget):
         session.body.setSpacing(6)
         top = QHBoxLayout()
         self.session_title = caption("", large=True)
+        self.session_title.setStyleSheet("font-size: 19px; font-weight: 600;")
         top.addWidget(self.session_title, 1)
         self.recipe_button_scan = QPushButton("Test recipe")
         self.recipe_button_scan.clicked.connect(self._edit_recipe)
@@ -588,7 +602,16 @@ class PdiPage(QWidget):
             top.addWidget(button)
         session.body.addLayout(top)
         self.coverage_label = caption("")
-        session.body.addWidget(self.coverage_label)
+        cover_row = QHBoxLayout()
+        cover_row.addWidget(self.coverage_label, 1)
+        self.send_status = caption("")
+        cover_row.addWidget(self.send_status, 1)
+        self.retry_button = QPushButton("Retry")
+        self.retry_button.setToolTip("Send the results that did not reach Ops again")
+        self.retry_button.clicked.connect(self.controller.retry_sync)
+        self.retry_button.hide()
+        cover_row.addWidget(self.retry_button)
+        session.body.addLayout(cover_row)
         self.coverage_bar = QProgressBar()
         self.coverage_bar.setTextVisible(False)
         self.coverage_bar.setMaximumHeight(8)
@@ -604,12 +627,13 @@ class PdiPage(QWidget):
         column.addLayout(split, 1)
         left = QVBoxLayout()
         left.setSpacing(5)
-        split.addLayout(left, 7)
+        split.addLayout(left, 1)
 
         scan = theme.Card()
         scan.body.setContentsMargins(10, 6, 10, 6)
         scan.body.setSpacing(4)
-        form = QHBoxLayout()
+        row = QHBoxLayout()
+        row.setSpacing(8)
         self.akasa_serial = QLineEdit()
         self.akasa_serial.setPlaceholderText("Optional customer label")
         self.akasa_serial.returnPressed.connect(self._akasa_entered)
@@ -619,14 +643,13 @@ class PdiPage(QWidget):
         self.akasa_label = QLabel("AKASA serial (optional)")
         self.oem_label = QLabel("OEM serial (required)")
         for title, field in ((self.oem_label, self.oem_serial), (self.akasa_label, self.akasa_serial)):
-            field.setStyleSheet("font-size: 17px; font-weight: 600; padding: 5px;")
+            title.setStyleSheet("font-size: 12px;")
+            field.setStyleSheet("font-size: 17px; font-weight: 600; padding: 3px 5px;")
             group = QVBoxLayout()
-            group.setSpacing(2)
+            group.setSpacing(1)
             group.addWidget(title)
             group.addWidget(field)
-            form.addLayout(group, 1)
-        scan.body.addLayout(form)
-        row = QHBoxLayout()
+            row.addLayout(group, 3)
         self.start_button = QPushButton("START TEST")
         self.start_button.setObjectName("StartButton")
         self.start_button.clicked.connect(self._start_attempt)
@@ -635,78 +658,95 @@ class PdiPage(QWidget):
         self.stop_button.setToolTip("Stops the test, switches the load off and checks the shutdown.")
         self.stop_button.clicked.connect(self.controller.stop)
         self.stop_button.setEnabled(False)
-        for button in (self.start_button, self.stop_button):
-            button.setStyleSheet("min-height: 36px; min-width: 90px; padding: 2px; font-weight: 800;")
-        row.addWidget(self.start_button, 2)
-        row.addWidget(self.stop_button, 1)
+        self.start_button.setStyleSheet("min-height: 36px; min-width: 170px; padding: 2px; font-weight: 800;")
+        self.stop_button.setStyleSheet("min-height: 36px; min-width: 90px; padding: 2px; font-weight: 800;")
+        row.addWidget(self.start_button, 2, Qt.AlignmentFlag.AlignBottom)
+        row.addWidget(self.stop_button, 2, Qt.AlignmentFlag.AlignBottom)
+        self.start_row = row
         scan.body.addLayout(row)
         self.scan_status = caption("Scan OEM to start. If using an AKASA label, scan it first.")
         scan.body.addWidget(self.scan_status)
         left.addWidget(scan)
 
         def compact(tile):
-            tile.layout().setContentsMargins(5, 3, 5, 3)
+            tile.layout().setContentsMargins(8, 3, 8, 3)
             tile.layout().setSpacing(0)
-            tile.layout().itemAt(0).widget().setStyleSheet("font-size: 12px;")
-            tile.layout().itemAt(1).layout().setSpacing(2)
-            tile.unit.setStyleSheet("font-size: 11px;")
+            tile.layout().itemAt(0).widget().setStyleSheet("font-size: 13px;")
+            tile.layout().itemAt(1).layout().setSpacing(3)
+            tile.unit.setStyleSheet("font-size: 13px;")
             tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        phases = QHBoxLayout()
+        # 2. stage rail: four cells, each with its state and result
+        rail = QHBoxLayout()
+        rail.setSpacing(6)
         self.phase_tiles = {}
         for key in PHASES:
-            tile = theme.Tile(PHASE_TITLES[key])
-            compact(tile)
-            tile.value.setStyleSheet("font-size: 20px;")
-            self.phase_tiles[key] = tile
-            phases.addWidget(tile, 1)
-        left.addLayout(phases)
+            cell = StageCell(PHASE_TITLES[key])
+            self.phase_tiles[key] = cell
+            rail.addWidget(cell, 1)
+        left.addLayout(rail)
+
+        # final values as chips under the rail; shown once a test has finished
+        self.chips_row = QWidget()
+        chips = QHBoxLayout(self.chips_row)
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setSpacing(6)
+        self.result_tiles = {}
+        for key, caption_text, unit in (("ocv_v", "OCV", "V"), ("cutoff_v", "Cutoff", "V"),
+                                        ("peak_a", "Peak", "A"), ("max_power_w", "Max power", "W"),
+                                        ("efficiency_pct", "Efficiency", "%")):
+            chip = Chip(caption_text, unit)
+            self.result_tiles[key] = chip
+            chips.addWidget(chip, 1)
+        self.efficiency_note = caption(EFFICIENCY_NOTE)
+        self.efficiency_note.setStyleSheet(f"font-size: 11px; color: {theme.MUTED};")
+        self.efficiency_note.setWordWrap(False)
+        chips.addWidget(self.efficiency_note)
+        left.addWidget(self.chips_row)
+
+        # 5. verdict banner at the top of the hero area (shown when a test ends)
+        self.result_banner = QLabel("No test yet")
+        self.result_banner.setObjectName("StatusText")
+        self.result_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.result_banner.hide()
+        left.addWidget(self.result_banner)
+
+        # 3. hero tiles: load voltage and load current, very large
+        hero = QHBoxLayout()
+        hero.setSpacing(8)
+        self.reading_tiles = {}
+        self.reading_tiles["v"] = HeroTile("Load voltage", "V", "Waiting for a test")
+        self.reading_tiles["a"] = HeroTile("Load current", "A", "Peak so far —")
+        hero.addWidget(self.reading_tiles["v"], 1)
+        hero.addWidget(self.reading_tiles["a"], 1)
+        left.addLayout(hero)
 
         readings = QHBoxLayout()
-        self.reading_tiles = {}
-        for key, caption_text, unit in (("v", "Load voltage", "V"), ("a", "Load current", "A"),
-                                        ("ac_v", "AC voltage", "V"), ("ac_a", "AC current", "A"),
+        readings.setSpacing(6)
+        for key, caption_text, unit in (("ac_v", "AC voltage", "V"), ("ac_a", "AC current", "A"),
                                         ("pf", "Power factor", ""), ("ac_w", "Input power", "W")):
             tile = theme.Tile(caption_text, unit)
             compact(tile)
-            tile.value.setStyleSheet("font-size: 17px; font-weight: 600;")
+            tile.value.setStyleSheet("font-size: 24px; font-weight: 600;")
             self.reading_tiles[key] = tile
             readings.addWidget(tile, 1)
         left.addLayout(readings)
 
-        result = theme.Card()
-        result.body.setContentsMargins(10, 5, 10, 5)
-        result.body.setSpacing(3)
-        banner_row = QHBoxLayout()
-        self.result_banner = QLabel("No test yet")
-        self.result_banner.setObjectName("StatusText")
-        banner_row.addWidget(self.result_banner)
-        banner_row.addStretch(1)
-        self.send_status = caption("")
-        banner_row.addWidget(self.send_status, 1)
-        self.retry_button = QPushButton("Retry")
-        self.retry_button.setToolTip("Send the results that did not reach Ops again")
-        self.retry_button.clicked.connect(self.controller.retry_sync)
-        self.retry_button.hide()
-        banner_row.addWidget(self.retry_button)
-        result.body.addLayout(banner_row)
+        # failing reasons and warnings: one compact block under the hero tiles
+        self.reason_box = QFrame()
+        self.reason_box.setObjectName("ReasonBox")
+        reasons = QVBoxLayout(self.reason_box)
+        reasons.setContentsMargins(10, 2, 10, 2)
+        reasons.setSpacing(0)
         self.result_detail = caption("")
-        self.result_detail.setMaximumHeight(44)
-        result.body.addWidget(self.result_detail)
-        tiles = QHBoxLayout()
-        self.result_tiles = {}
-        for key, caption_text, unit in (("ocv_v", "OCV", "V"), ("cutoff_v", "Cutoff voltage", "V"),
-                                        ("peak_a", "Peak current", "A"), ("max_power_w", "Max power", "W"),
-                                        ("efficiency_pct", "Efficiency", "%")):
-            tile = theme.Tile(caption_text, unit)
-            compact(tile)
-            tile.value.setStyleSheet("font-size: 21px; font-weight: 800;")
-            self.result_tiles[key] = tile
-            tiles.addWidget(tile, 1)
-        result.body.addLayout(tiles)
-        self.efficiency_note = caption(EFFICIENCY_NOTE)
-        result.body.addWidget(self.efficiency_note)
-        left.addWidget(result, 1)
+        self.result_detail.setMaximumHeight(62)
+        reasons.addWidget(self.result_detail)
+        self.reason_box.hide()
+        left.addWidget(self.reason_box)
+
+        # 4. live trace
+        self.trace = PdiTrace()
+        left.addWidget(self.trace, 1)
 
         results = theme.Card()
         results.body.setContentsMargins(7, 6, 7, 6)
@@ -730,7 +770,10 @@ class PdiPage(QWidget):
         self.serial_tabs.addTab(self.pending_list, "Pending")
         self.pending_label = caption()
         results.body.addWidget(self.pending_label)
-        split.addWidget(results, 4)
+        results.setMinimumWidth(240)
+        results.setMaximumWidth(270)
+        self.serial_tabs.tabBar().setUsesScrollButtons(False)
+        split.addWidget(results, 0)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -829,18 +872,53 @@ class PdiPage(QWidget):
     def _reset_result(self):
         self.result_banner.setText("No test yet")
         self.result_banner.setStyleSheet("")
+        self.result_banner.hide()
         self.result_detail.setText("")
         self.result_detail.setToolTip("")
+        self.reason_box.hide()
         self.send_status.setText("")
         for tile in self.result_tiles.values():
             tile.set("—")
+        self.chips_row.hide()
         self.efficiency_note.setVisible(False)
 
     def _reset_phases(self):
+        self._cur_stage = None
+        self._stage_started.clear()
+        self._stage_last.clear()
+        self._peak_a = None
         for key in PHASES:
             self._set_phase(key, "WAITING")
+            self.phase_tiles[key].set_result("")
         for tile in self.reading_tiles.values():
             tile.set("—")
+        self.reading_tiles["v"].set_sub("Waiting for a test")
+        self.reading_tiles["a"].set_sub("Peak so far —")
+        self.trace.clear()
+
+    def _stage_target(self, key):
+        limits = self._recipe_limits
+        if key == "ocv":
+            return "Open circuit"
+        if key == "v53":
+            return "Target 53 V"
+        if key == "v55":
+            return "Target 55 V"
+        if key == "cutoff" and limits.get("low") is not None and limits.get("high") is not None:
+            return f"Cutoff window {limits['low']:g} to {limits['high']:g} V"
+        return "Cutoff"
+
+    def _load_recipe(self):
+        """Reference lines for the trace. Reads the saved recipe only; no instrument is touched."""
+        recipe = None
+        try:
+            service = self.controller.service
+            recipe = service.recipe() if service is not None else None
+        except Exception:
+            recipe = None
+        self._recipe_limits = {"low": getattr(recipe, "low", None), "high": getattr(recipe, "high", None),
+                               "peak_min": getattr(recipe, "peak_min", None)}
+        self.trace.set_recipe(recipe)
 
     def _set_phase(self, key, state):
         state = str(state).upper()
@@ -848,9 +926,35 @@ class PdiPage(QWidget):
                   "PASSED": "PASS", "FAILED": "FAIL", "ERROR": "ERROR", "PENDING": "WAITING", "IDLE": "WAITING"}.get(state, state)
         if mapped not in theme.STATUS:
             mapped = "INFO"
-        tile = self.phase_tiles[key]
-        tile.set(theme.status_text(mapped))
-        tile.value.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {theme.status_color(mapped).name()};")
+        cell = self.phase_tiles[key]
+        if mapped == "RUNNING":
+            self._stage_started[key] = time.monotonic()
+        text = self._running_text(key) if mapped == "RUNNING" else theme.status_text(mapped)
+        cell.set_state(mapped, text)
+
+    @staticmethod
+    def _clock(seconds):
+        seconds = max(0, int(seconds))
+        return f"{seconds // 60}:{seconds % 60:02d}"
+
+    def _running_text(self, key):
+        started = self._stage_started.get(key)
+        return f"{theme.STATUS['RUNNING'][0]} {self._clock(time.monotonic() - started) if started else '0:00'}"
+
+    def _tick_stage(self):
+        for key, cell in self.phase_tiles.items():
+            if cell.state == "RUNNING":
+                cell.set(self._running_text(key))
+
+    def _stage_text(self, key):
+        volts, amps = self._stage_last.get(key, (None, None))
+        if key == "ocv":
+            return fmt(volts, 3, "V") if volts is not None else ""
+        if key == "cutoff":
+            return fmt(volts, 3, "V") if volts is not None else ""
+        if volts is None and amps is None:
+            return ""
+        return f"{fmt(amps, 2, 'A')} · {fmt(volts, 2, 'V')}"
 
     # ------------------------------------------------------------------ start screen actions
     def _work_order_edited(self, *_):
@@ -1197,7 +1301,8 @@ class PdiPage(QWidget):
         self.oem_serial.clear()
         self.scan_status.setText("")
         self.send_status.setText("")
-        self.result_banner.setText("No test yet")
+        self._reset_result()
+        self._reset_phases()
         self.first_spin.setValue(1)
         self.last_spin.setValue(100)
         self._apply_range_state()
@@ -1271,6 +1376,7 @@ class PdiPage(QWidget):
             return
         self._reset_result()
         self._reset_phases()
+        self._load_recipe()
         error = self.controller.start_attempt(akasa, oem, confirm_retest=confirm)
         if error:
             self.scan_status.setText(error)
@@ -1280,6 +1386,12 @@ class PdiPage(QWidget):
     def _on_active(self, active):
         in_scan = self.stack.currentIndex() == 1
         self.stop_button.setEnabled(active and in_scan)
+        self._style_stop(active and in_scan)
+        if active:
+            self._stage_timer.start()
+        else:
+            self._stage_timer.stop()
+            self.trace.stop()
         for widget in (self.start_button, self.akasa_serial, self.oem_serial, self.range_button, self.export_button,
                        self.save_exit_button, self.end_button, self.recipe_button_scan):
             widget.setEnabled(not active)
@@ -1289,10 +1401,22 @@ class PdiPage(QWidget):
         if not active and self.stack.currentIndex() == 0:
             self.signin.set_locked(False)
 
+    def _style_stop(self, running):
+        """STOP is the loudest thing on screen while a test runs."""
+        base = "min-height: 36px; min-width: 90px; padding: 2px; font-weight: 800;"
+        self.stop_button.setStyleSheet(base + (" min-height: 46px; font-size: 22px;" if running else ""))
+        self.start_row.setStretch(2, 2)
+        self.start_row.setStretch(3, 3 if running else 2)
+
     def _on_phase(self, name, state):
         key = phase_key(name)
         if key:
             self._set_phase(key, state)
+            if self.phase_tiles[key].state == "RUNNING":
+                self._cur_stage = key
+                self.reading_tiles["v"].set_sub(self._stage_target(key))
+                self.trace.set_stage(key)
+            self.phase_tiles[key].set_result(self._stage_text(key))
 
     def _on_reading(self, values):
         def number(*keys):
@@ -1308,6 +1432,14 @@ class PdiPage(QWidget):
         pf = power_factor(ac_v, ac_a, watts)
         for key, value, decimals in (("v", volts, 3), ("a", amps, 3), ("ac_v", ac_v, 1), ("ac_a", ac_a, 3), ("pf", pf, 3), ("ac_w", watts, 0)):
             self.reading_tiles[key].set(fmt(value, decimals) if value is not None else "—")
+        if amps is not None and (self._peak_a is None or amps > self._peak_a):
+            self._peak_a = amps
+        self.reading_tiles["a"].set_sub("Peak so far " + fmt(self._peak_a, 3, "A"))
+        stage = self._cur_stage
+        if stage is not None and (volts is not None or amps is not None):
+            self._stage_last[stage] = (volts, amps)
+            self.phase_tiles[stage].set_result(self._stage_text(stage))
+        self.trace.add_point(volts, amps, stage)
 
     def _on_log(self, text):
         self.log.appendPlainText(datetime.now().strftime("%H:%M:%S  ") + text)
@@ -1327,18 +1459,73 @@ class PdiPage(QWidget):
         box.exec()
         return box.clickedButton() is proceed
 
+    @staticmethod
+    def _banner_css(key):
+        colour = theme.status_color(key).name()
+        return (f"color: {colour}; font-size: 24px; font-weight: 900; padding: 0px 12px; background: {_tint(colour, 0.14)}; "
+                f"border: 2px solid {colour}; border-radius: 12px;")
+
+    @staticmethod
+    def _reason_css(key):
+        colour = theme.status_color(key).name()
+        return (f"QFrame#ReasonBox {{ background: {_tint(colour, 0.10)}; border: 1px solid {colour}; border-radius: 10px; }} "
+                f"QFrame#ReasonBox QLabel {{ background: transparent; color: {theme.TEXT}; font-size: 14px; }}")
+
+    def _fail_stage(self, result):
+        """The stage a failed attempt is blamed on: the one still running, else the one the reasons name."""
+        if self._cur_stage and self.phase_tiles[self._cur_stage].state == "RUNNING":
+            return self._cur_stage
+        text = " ".join(str(item) for item in result.reasons).lower()
+        for key, words in (("ocv", ("open-circuit", "open circuit", "ocv")), ("v53", ("53 v",)), ("v55", ("55 v",))):
+            if any(word in text for word in words):
+                return key
+        return "cutoff"
+
+    def _finish_rail(self, result, error):
+        measurements = (result.measurements or {}) if result is not None else {}
+        finals = {"ocv": measurements.get("ocv_v"), "cutoff": measurements.get("cutoff_v")}
+        for key in ("v53", "v55"):
+            point = measurements.get(key)
+            if isinstance(point, dict) and point.get("v") is not None:
+                self._stage_last[key] = (point.get("v"), point.get("a"))
+        for key in ("ocv", "cutoff"):
+            if finals[key] is not None:
+                self._stage_last[key] = (finals[key], None)
+        for key in PHASES:
+            if self._stage_last.get(key):
+                self.phase_tiles[key].set_result(self._stage_text(key))
+        if result is None:
+            if self._cur_stage and self.phase_tiles[self._cur_stage].state == "RUNNING":
+                self._set_phase(self._cur_stage, "ERROR")
+            return
+        verdict = "SIMULATION" if result.simulation else verdict_key(result.result)
+        if verdict == "SIMULATION":
+            for key in PHASES:
+                if self.phase_tiles[key].state == "PASS":
+                    self._set_phase(key, "SIMULATION")
+        elif verdict in ("FAIL", "REVIEW"):
+            self._set_phase(self._fail_stage(result), verdict)
+
     def _on_finished(self, result, error):
         self.stop_button.setEnabled(False)
+        self.trace.stop()
+        self.trace.buffer.end_open_segment((time.monotonic() - self.trace.buffer.t0) if self.trace.buffer.t0 is not None else 0)
+        self.trace.redraw()
+        self._finish_rail(result, error)
         if result is None:
             self.result_banner.setText("Test did not complete")
+            self.result_banner.setStyleSheet(self._banner_css("REVIEW"))
+            self.result_banner.show()
             self.result_detail.setText(error or "The test stopped unexpectedly. Check the charger and the load input are off.")
+            self.reason_box.setStyleSheet(self._reason_css("REVIEW"))
+            self.reason_box.show()
             self.scan_status.setText("Check the charger is off before the next unit.")
             self.refresh_session()
             return
         key = "SIMULATION" if result.simulation else verdict_key(result.result)  # a simulation is never shown as a pass
-        colour = theme.status_color(key).name()
         self.result_banner.setText(f"{theme.status_text(key)}  ·  attempt {result.attempt_no}")
-        self.result_banner.setStyleSheet(f"color: {colour}; font-size: 27px; font-weight: 900;")
+        self.result_banner.setStyleSheet(self._banner_css(key))
+        self.result_banner.show()
         lines = list(result.reasons) + [f"Warning: {item}" for item in result.warnings]
         if not result.shutdown_verified:
             lines.insert(0, "Shutdown was not verified. Switch the charger off and check the station before continuing.")
@@ -1346,12 +1533,15 @@ class PdiPage(QWidget):
             lines.append("Simulation: this run used fake instruments and is not a result.")
         self.result_detail.setText("\n".join(str(item) for item in lines))
         self.result_detail.setToolTip(self.result_detail.text())
+        self.reason_box.setStyleSheet(self._reason_css(key))
+        self.reason_box.setVisible(bool(lines))
         if lines:
             self._on_log(self.result_detail.text())
         measurements = result.measurements or {}
         for key_name, tile in self.result_tiles.items():
             decimals = 1 if key_name == "efficiency_pct" else 0 if key_name == "max_power_w" else 3
             tile.set(fmt(measurements.get(key_name), decimals))
+        self.chips_row.show()
         self.efficiency_note.setVisible(measurements.get("efficiency_pct") is not None)
         self.akasa_serial.clear()
         self.oem_serial.clear()
@@ -1456,4 +1646,6 @@ class PdiPage(QWidget):
     def dispose(self):
         self._closing = True
         self._auto_timer.stop()
+        self._stage_timer.stop()
+        self.trace.stop()
         self.controller.dispose()

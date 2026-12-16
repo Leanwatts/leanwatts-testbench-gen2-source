@@ -41,6 +41,13 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.7
+- Gen-1 PDI test screen redesigned so the live readings are the spotlight: a stage rail (OCV, 53 V CV, 55 V CV,
+  cutoff) with each stage's state and result, very large load voltage and load current, bigger AC voltage,
+  AC current, power factor and input power, and a live voltage/current trace underneath with the recipe's
+  limits. At the end a PASS/FAIL banner and the reasons sit directly under the numbers. The tested-serials list
+  is a narrow column. No change to how the instruments are driven or graded.
+
 WHAT IS NEW IN 1.2.6
 - PDI Instruments: one "Check connection" button replaces Find EIC, Pair load and Check both. It finds the
   analyzer and the Maynuo load, fills both port lists, and runs the read-only check. If it finds several
