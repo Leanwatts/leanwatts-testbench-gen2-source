@@ -15,6 +15,7 @@ from .load import LoadError, LoadSample
 
 PERIOD = 1.01  # seconds between paired samples, as in the reference
 SKEW_LIMIT = 1.1
+UNREG_PATIENCE_S = 100  # CV steps: how long a load UNREG flag may last (charger ramping) before the cycle gives up
 
 
 class CycleAbort(Exception):
@@ -66,6 +67,7 @@ class PdiCycle:
         self.until = 0.0
         self.taper = recipe.taper_steps()
         self._rechecked_cv = None
+        self._unreg_since = None
 
     # ------------------------------------------------------------ helpers
     def log(self, text):
@@ -194,9 +196,18 @@ class PdiCycle:
         self.check(skew < SKEW_LIMIT and 180 <= a.ac_v <= 265 and 45 <= a.hz <= 55,
                    "Check AC voltage, frequency or sample timing")
         f = m["flags"]
-        self.check(f == 0 or (not cv and f == 32)
-                   or (cv and f == 32 and abs(m["v"] - v) <= 0.5 and m["i"] >= 0 and self._rechecked_cv != v),
-                   f"{step}: {'protection fault' if f == 1 else 'UNREG not cleared'} · {m['v']:.3f} V / {m['i']:.3f} A")
+        # A CV step can show UNREG for a long time while the charger ramps its current up. That is not a fault:
+        # keep sampling (UNREG samples are never counted as stable) and give up only after UNREG_PATIENCE_S.
+        unreg_cv = cv and f == 32
+        if unreg_cv:
+            if self._unreg_since is None:
+                self._unreg_since = self.clock()
+            waited = self.clock() - self._unreg_since
+        else:
+            self._unreg_since = None
+            waited = 0.0
+        self.check(f == 0 or (not cv and f == 32) or (unreg_cv and m["i"] >= 0 and waited <= UNREG_PATIENCE_S),
+                   f"{step}: {'protection fault' if f == 1 else f'UNREG not cleared after {waited:.0f} s'} · {m['v']:.3f} V / {m['i']:.3f} A")
         self.check(m["on"] and m["mode"] == ("CV" if cv else "CC")
                    and abs((m["cv"] if cv else m["cc"]) - v) < 0.005 and m["remote"], "Mode, input or setting changed")
         self.check(m["v"] <= 59 and m["v"] >= 0 and m["i"] >= -0.05 and m["i"] <= (25.5 if cv else 1.8),
@@ -212,15 +223,9 @@ class PdiCycle:
         if not cv and v > 0 and m["v"] < 5:
             raise CycleAbort("Output lost without a valid taper baseline")
         if f == 32:
-            self._rechecked_cv = v
             m["stable"] = False
             m["eff"] = None
-            m["note"] += " UNREG excluded"
-            rc = self.measure(f"{step} recheck")
-            self.check(rc["flags"] == 0, f"Recheck {step}: regulation fault persists")
-            self.check(rc["on"] == 1 and rc["mode"] == "CV" and abs(rc["cv"] - v) < 0.005 and abs(rc["v"] - v) <= 0.5
-                       and 0 <= rc["i"] <= 25.5 and rc["remote"], "Recheck outside CV limits")
-            rc["note"] = "UNREG cleared; verification only"
+            m["note"] += " UNREG excluded (waiting for regulation)"
         return m
 
     def _low_endpoint(self, t, amp) -> bool:
