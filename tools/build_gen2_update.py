@@ -41,6 +41,9 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.9
+- Gen-1 PDI: a charger that is still ramping its current up at the 53 V or 55 V step no longer stops the test with "UNREG not cleared". The test now waits for regulation for up to 100 seconds, never counts UNREG readings as stable, and still stops at once on a protection fault. If UNREG never clears it ends as REVIEW and says how long it waited.
+
 WHAT IS NEW IN 1.2.8
 - Gen-1 PDI test screen: the trace charts are removed; only the live readings and the pass/fail result remain, with larger numbers.
 - The tested-serials list is wider (60/40 split) and shows both the AKASA and OEM serial numbers.

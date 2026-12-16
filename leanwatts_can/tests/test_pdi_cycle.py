@@ -81,9 +81,19 @@ class CycleTests(PdiTestCase):
         self.assertTrue(any("regulation" in x.lower() or "unreg" in x.lower() for x in r.reasons), r.reasons)
         self.assertTrue(r.shutdown_verified)
 
-    def test_unreg_twice_at_same_cv_point_is_not_suppressed(self):
+    def test_unreg_twice_at_same_cv_point_still_passes_once_it_clears(self):
         _, _, r = self.go(faults=[Fault("unreg", "CV", 55, skip=1, count=1), Fault("unreg", "CV", 55, skip=4, count=1)])
+        self.assertEqual(r.result, "PASS", r.reasons)
+
+    def test_long_unreg_while_the_charger_ramps_at_53v_is_waited_out(self):
+        _, _, r = self.go(faults=[Fault("unreg", "CV", 53, skip=1, count=25)])
+        self.assertEqual(r.result, "PASS", r.reasons)
+
+    def test_unreg_that_never_clears_at_53v_stops_for_review_with_the_wait_in_the_reason(self):
+        _, _, r = self.go(faults=[Fault("unreg", "CV", 53, skip=1, count=5000)])
         self.assertEqual(r.result, "REVIEW")
+        self.assertTrue(any("UNREG" in x or "stable" in x.lower() for x in r.reasons), r.reasons)
+        self.assertTrue(r.shutdown_verified)
 
     def test_transient_unreg_in_cc_taper_recovers(self):
         _, _, r = self.go(faults=[Fault("unreg", "CC", 1.0, skip=1, count=1)])
