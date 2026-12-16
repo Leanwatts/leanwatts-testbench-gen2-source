@@ -75,7 +75,7 @@ class TestStation(unittest.TestCase):
     def test_cycle(self):
         with tempfile.TemporaryDirectory() as path:
             b = Bench(tmp=path, i_cv53=54.6, i_cv55=54.5)
-            self.addCleanup(b.svc.close)
+            b.svc.close()  # This cycle uses only the two fakes, never the database.
             load = b._load(None)
             c = station.StationCycle(load, b._eic(None), self.r, profile=self.p, factory=lambda:self.bus,
                                      serial="EXAMPLE1", clock=b.clock.now, sleep=b.clock.sleep,

@@ -23,7 +23,10 @@ jobs:
         run: gh release download v1.2.11 --repo "$env:GITHUB_REPOSITORY" --pattern Leanwatts-Testbench-Gen2-Setup-1.2.11.exe --output base.exe
       - name: Verify base and build full and incremental installers
         run: python tools/package_station.py base.exe candidate
+      - name: Record verified files and hashes in the build summary
+        run: Get-Content candidate/build-summary.json | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: station-candidate
           retention-days: 7
