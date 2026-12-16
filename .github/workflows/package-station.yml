@@ -1,0 +1,36 @@
+name: Private station candidate
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/pdi-variant-sessions')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch exact base installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v1.2.11 --repo "$env:GITHUB_REPOSITORY" --pattern Leanwatts-Testbench-Gen2-Setup-1.2.11.exe --output base.exe
+      - name: Verify base and build full and incremental installers
+        run: python tools/package_station.py base.exe candidate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: station-candidate
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            candidate/*.exe
+            candidate/*.exe.sha256
+            candidate/*-local.zip
+            candidate/update-manifest.json
+            candidate/build-summary.json
