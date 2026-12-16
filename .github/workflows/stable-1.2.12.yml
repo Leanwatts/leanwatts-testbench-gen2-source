@@ -1,0 +1,78 @@
+name: Publish verified 1.2.12
+on:
+  push:
+    branches: [build/publish-1.2.12]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'tanuj-ui11/leanwatts-testbench-gen2-source'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify merged version and SHA-256 for each pilot asset
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/branches/main --jq .commit.sha)" = "6d27e7b6f37ee97ff6868ee8ceff2546ef094c96"
+          test "$(gh api repos/$GH_REPO/actions/runs/49812084048 --jq .conclusion)" = success
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.11
+          cat > hashes <<'EOF'
+          b981f6d62e2e90113196ee026ca26fad7132b58210beca1314d3d9bfcb78c773  build-summary.json
+          ae151040193be45ebc488b6c24e8b54e46e956538e165e57f1d553c31d25f4a9  Leanwatts-Testbench-Gen2-Setup-1.2.12.exe
+          0f950eddf52a2b036add1b074b04ddb99b9822bba71bc27e5a59e2720a998559  Leanwatts-Testbench-Gen2-Setup-1.2.12.exe.sha256
+          79a5845e3970b2638c009d3058a414281cd2a4b29e7d0eef018c56267c542c49  Leanwatts-Testbench-Gen2-Update-1.2.11-to-1.2.12-local.zip
+          f3ad7572802ae532b61aca5ec2134ee7f20b5e26eed53f7b2a754e4ca976c699  Leanwatts-Testbench-Gen2-Update-1.2.11-to-1.2.12-local.zip.sha256
+          320fed60d1816f0654270f5232693f569c6f80534254a21b38d56d1fd8bdba59  Leanwatts-Testbench-Gen2-Update-1.2.11-to-1.2.12.exe
+          dd7ab329942f7c1556dc0136cff6f919822aa9cb73bcda18b120fa972e6a582a  Leanwatts-Testbench-Gen2-Update-1.2.11-to-1.2.12.exe.sha256
+          354503f440020b340d2bef4f486e94c5d4d51844117ec3ec0b87f6499cd752d9  update-manifest.json
+          EOF
+          mkdir assets
+          cd assets
+          gh release download v1.2.12-rc.1
+          sha256sum --check ../hashes
+          test "$(find . -type f | wc -l)" = 8
+          python - <<'PY'
+          import json, pathlib, hashlib
+          m = json.loads(pathlib.Path('update-manifest.json').read_text())
+          assert m['version']=='1.2.12' and m['schema']==1 and m['application']=='leanwatts-testbench-gen2'
+          assert {(p['package_type'],p.get('base_version')) for p in m['packages']} == {('delta','1.2.11'),('full',None)}
+          for p in m['packages']:
+              i=p['installer']
+              b=pathlib.Path(i['asset_name'])
+              assert b.name==str(b)==i['filename'] and b.suffix=='.exe'
+              assert b.stat().st_size==i['size'] and hashlib.sha256(b.read_bytes()).hexdigest()==i['sha256']
+          PY
+      - name: Publish verified update
+        run: |
+          gh release create v1.2.12 --target 6d27e7b6f37ee97ff6868ee8ceff2546ef094c96 --latest --title "Leanwatts Testbench Gen2 1.2.12" --notes "SKD/SF charger selection, independent work orders, resume and reports. Pause work orders before updating. BAXY requires the approved local profile and configured recipe limits. Serial verification is read-only. Validate a pilot station before powered production testing." assets/*
+      - name: Check anonymous updater access for 1.2.11
+        run: |
+          python - <<'PY'
+          import json, time, hashlib, urllib.request
+          def fetch(url, binary=False):
+              req=urllib.request.Request(url,headers={'Accept':'application/octet-stream' if binary else 'application/vnd.github+json','User-Agent':'Leanwatts-update-verification'})
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  return response.read()
+          for n in range(7):
+              try:
+                  root='https://api.github.com/repos/tanuj-ui11/leanwatts-testbench-gen2-source/releases/'
+                  release=json.loads(fetch(root+'latest'))
+                  assert release['tag_name']=='v1.2.12' and not release['prerelease']
+                  files={a['name']:a for a in release['assets']}
+                  def asset(name):
+                      return fetch(root+'assets/'+str(files[name]['id']),True)
+                  manifest=json.loads(asset('update-manifest.json'))
+                  assert manifest['version']=='1.2.12'
+                  inst=next(p['installer'] for p in manifest['packages'] if p.get('base_version')=='1.2.11')
+                  data=asset(inst['asset_name'])
+                  assert len(data)==inst['size'] and hashlib.sha256(data).hexdigest()==inst['sha256']
+                  print('Anonymous manifest and 1.2.11 delta verified')
+                  break
+              except Exception:
+                  if n==6: raise
+                  time.sleep(10)
+          PY
