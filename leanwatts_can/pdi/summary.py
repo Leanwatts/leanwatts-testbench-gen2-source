@@ -17,11 +17,11 @@ def _round(x, n=3):
 
 
 def power_factor(volts, amps, watts):
-    """Signed true PF from simultaneous RMS voltage, RMS current and active power."""
+    """Absolute true PF from simultaneous RMS voltage, RMS current and active power (sign ignored)."""
     if not all(_fin(x) for x in (volts, amps, watts)) or volts <= 0 or amps <= 0:
         return None
     va = volts * amps
-    return watts / va if _fin(va) and va > 0 and abs(watts) <= va else None
+    return abs(watts) / va if _fin(va) and va > 0 and abs(watts) <= va else None
 
 
 def _stable_pf(samples):
@@ -40,8 +40,8 @@ def summarise(rows: list, outcome, complete: bool) -> tuple:
     pi = [r["input"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("input"))]
     pf53, pf55 = _stable_pf(a), _stable_pf(b)
     acw55 = _avg(b, "input")
-    pf_ok = pf55 is not None and pf55 > 0 and all(t["input"] > 0 for t in b)
-    calculated = acw55 if pf_ok else None
+    pf_ok = pf55 is not None and pf55 > 0 and all(t["input"] != 0 for t in b)
+    calculated = abs(acw55) if pf_ok else None
     v55, i55 = _avg(b, "v"), _avg(b, "i")
     eff = 100 * v55 * i55 / calculated if calculated and calculated > 0 and v55 is not None and i55 is not None else None
     w55 = _avg(b, "power")

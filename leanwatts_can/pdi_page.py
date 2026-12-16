@@ -627,7 +627,7 @@ class PdiPage(QWidget):
         column.addLayout(split, 1)
         left = QVBoxLayout()
         left.setSpacing(5)
-        split.addLayout(left, 1)
+        split.addLayout(left, 3)  # 60 / 40 with the serial list
 
         scan = theme.Card()
         scan.body.setContentsMargins(10, 6, 10, 6)
@@ -701,8 +701,8 @@ class PdiPage(QWidget):
         self.efficiency_note = caption(EFFICIENCY_NOTE)
         self.efficiency_note.setStyleSheet(f"font-size: 11px; color: {theme.MUTED};")
         self.efficiency_note.setWordWrap(False)
-        chips.addWidget(self.efficiency_note)
         left.addWidget(self.chips_row)
+        left.addWidget(self.efficiency_note)
 
         # 5. verdict banner at the top of the hero area (shown when a test ends)
         self.result_banner = QLabel("No test yet")
@@ -719,7 +719,7 @@ class PdiPage(QWidget):
         self.reading_tiles["a"] = HeroTile("Load current", "A", "Peak so far —")
         hero.addWidget(self.reading_tiles["v"], 1)
         hero.addWidget(self.reading_tiles["a"], 1)
-        left.addLayout(hero)
+        left.addLayout(hero, 3)
 
         readings = QHBoxLayout()
         readings.setSpacing(6)
@@ -730,7 +730,7 @@ class PdiPage(QWidget):
             tile.value.setStyleSheet("font-size: 24px; font-weight: 600;")
             self.reading_tiles[key] = tile
             readings.addWidget(tile, 1)
-        left.addLayout(readings)
+        left.addLayout(readings, 2)
 
         # failing reasons and warnings: one compact block under the hero tiles
         self.reason_box = QFrame()
@@ -745,8 +745,8 @@ class PdiPage(QWidget):
         left.addWidget(self.reason_box)
 
         # 4. live trace
-        self.trace = PdiTrace()
-        left.addWidget(self.trace, 1)
+        self.trace = PdiTrace()  # kept for the buffer and tests, but not shown: the operator wants the numbers only
+        self.trace.hide()
 
         results = theme.Card()
         results.body.setContentsMargins(7, 6, 7, 6)
@@ -759,8 +759,9 @@ class PdiPage(QWidget):
         theme.style_table(self.table, row_h=38, pill_columns=(8,))
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.verticalHeader().hide()
-        for i in (0, 1, 3, 4, 5, 6, 7):
+        for i in (0, 3, 4, 5, 6, 7):
             self.table.hideColumn(i)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.setColumnWidth(8, 110)
         self.table.setColumnWidth(9, 48)
@@ -770,10 +771,9 @@ class PdiPage(QWidget):
         self.serial_tabs.addTab(self.pending_list, "Pending")
         self.pending_label = caption()
         results.body.addWidget(self.pending_label)
-        results.setMinimumWidth(240)
-        results.setMaximumWidth(270)
+        results.setMinimumWidth(360)
         self.serial_tabs.tabBar().setUsesScrollButtons(False)
-        split.addWidget(results, 0)
+        split.addWidget(results, 2)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -1429,7 +1429,11 @@ class PdiPage(QWidget):
         from .pdi.summary import power_factor
         ac_v, ac_a = number("ac_v", "ac"), number("ac_a", "amps")
         watts = number("ac_w", "input", "watts")
-        pf = power_factor(ac_v, ac_a, watts)
+        pf = power_factor(ac_v, ac_a, watts)  # absolute value
+        if pf is not None and ac_v is not None and ac_a is not None:
+            watts = ac_v * ac_a * pf  # AC operating power = voltage x current x PF, always positive
+        elif watts is not None:
+            watts = abs(watts)
         for key, value, decimals in (("v", volts, 3), ("a", amps, 3), ("ac_v", ac_v, 1), ("ac_a", ac_a, 3), ("pf", pf, 3), ("ac_w", watts, 0)):
             self.reading_tiles[key].set(fmt(value, decimals) if value is not None else "—")
         if amps is not None and (self._peak_a is None or amps > self._peak_a):
@@ -1608,6 +1612,10 @@ class PdiPage(QWidget):
             return
         service = self.controller.service
         try:
+            name = f"{service.report_basename(session_id)}_{name}"
+        except Exception:
+            pass
+        try:
             if getattr(service, "reports_dir", None):
                 folder = service.report_folder(session_id)
                 folder.mkdir(parents=True, exist_ok=True)
@@ -1628,7 +1636,7 @@ class PdiPage(QWidget):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         stamp = dialog.value()
-        return self._export("AKASA Excel", f"AKASA_PDI_{stamp}.xlsx", "Excel workbook (*.xlsx)",
+        return self._export("AKASA Excel", f"AKASA_PDI_dispatch-{stamp}.xlsx", "Excel workbook (*.xlsx)",
                      lambda sid, path: self.controller.service.export_akasa_xlsx(sid, path, stamp), session_id)
 
     def _export_full_csv(self, *, session_id=None):

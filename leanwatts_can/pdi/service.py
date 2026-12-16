@@ -463,6 +463,14 @@ class PdiService:
             raise ValueError("Session not found.")
         return s, self.store.attempts(session_id)
 
+    def report_basename(self, session_id):
+        """Work order (or Individual) plus the session date, for export file names."""
+        session = self.store.session(session_id) or {}
+        label = re.sub(r"[^A-Za-z0-9_-]", "_", str(session.get("work_order") or "Individual"))[:40]
+        digits = re.sub(r"[^0-9]", "", str(session.get("created_at") or ""))[:8]
+        day = f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}" if len(digits) == 8 else "undated"
+        return f"{label}_{day}"
+
     def report_folder(self, session_id):
         session = self.store.session(session_id)
         if not session or self.reports_dir is None:
@@ -481,10 +489,11 @@ class PdiService:
         try:
             folder = self.report_folder(session_id)
             folder.mkdir(parents=True, exist_ok=True)
-            jobs = [("Full.csv", self.export_full_csv)]
+            base = self.report_basename(session_id)
+            jobs = [(f"{base}_Full.csv", self.export_full_csv)]
             if self.store.session(session_id)["mode"] == "wo":
-                jobs.append(("Range.csv", self.export_range_csv))
-            jobs.append(("AKASA.xlsx", lambda sid, path: self.export_akasa_xlsx(sid, path, None)))
+                jobs.append((f"{base}_Range.csv", self.export_range_csv))
+            jobs.append((f"{base}_AKASA.xlsx", lambda sid, path: self.export_akasa_xlsx(sid, path, None)))
             for name, export in jobs:
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
                     temp = Path(handle.name)

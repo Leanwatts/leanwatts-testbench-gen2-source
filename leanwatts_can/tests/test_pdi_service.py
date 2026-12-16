@@ -21,10 +21,12 @@ class SessionTests(PdiTestCase):
         b.run(s, SERIAL, OEM, confirm=True)
         self.assertFalse(b.svc.report_error)
         folder = b.svc.report_folder(s.id)
+        base = b.svc.report_basename(s.id)
+        self.assertRegex(base, r"^[A-Za-z0-9_-]+_\d{4}-\d{2}-\d{2}$")
         self.assertEqual(folder.parent, b.svc.reports_dir)
-        self.assertEqual({p.name for p in folder.iterdir()}, {"Full.csv", "Range.csv", "AKASA.xlsx"})
+        self.assertEqual({p.name for p in folder.iterdir()}, {f"{base}_Full.csv", f"{base}_Range.csv", f"{base}_AKASA.xlsx"})
         import csv
-        with (folder / "Full.csv").open(encoding="utf-8-sig", newline="") as stream:
+        with (folder / f"{base}_Full.csv").open(encoding="utf-8-sig", newline="") as stream:
             self.assertEqual(len(list(csv.DictReader(stream))), 2)
 
     def test_open_validates_and_lists(self):

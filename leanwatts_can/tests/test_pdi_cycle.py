@@ -244,13 +244,12 @@ class CycleTests(PdiTestCase):
         self.assertIsNone(power_factor(230, 10, 2400))
         self.assertIsNone(power_factor(230, 10, None))
 
-    def test_negative_register_warns_but_positive_watts_give_positive_pf(self):
+    def test_negative_register_gives_absolute_pf_and_no_sign_warning(self):
         _, _, r = self.go(eic_kw={"pf_sign": -1})
         self.assertEqual(r.result, "PASS")
         for point in ("v53", "v55"):
             self.assertAlmostEqual(r.measurements[point]["pf"], 0.99)
-        self.assertTrue(any("power factor" in w for w in r.warnings), r.warnings)
-        self.assertFalse(r.measurements["efficiency_validated"])
+        self.assertFalse(any("power factor" in w for w in r.warnings), r.warnings)
 
     # -- simulation
     def test_fake_instruments_are_simulation_never_pass_never_sent(self):
