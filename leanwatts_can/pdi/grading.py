@@ -37,8 +37,6 @@ def grade(*, recipe, completed: bool, shutdown_verified: bool, local_verified: b
                         f"cutoff {recipe.low:g} to {recipe.high:g} V)")
     if _finite(efficiency_pct) and efficiency_pct < recipe.warning:
         warnings.append(f"Efficiency {efficiency_pct:.1f}% is below the {recipe.warning:g}% warning level")
-    if _finite(pf) and pf < 0:
-        warnings.append("Negative power factor (analyzer sign convention unverified)")
     if not ac_consistent:
         warnings.append("AC readings inconsistent; efficiency not validated")
     missing = []

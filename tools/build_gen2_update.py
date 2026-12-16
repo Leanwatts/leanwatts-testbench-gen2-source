@@ -41,6 +41,11 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.8
+- Gen-1 PDI test screen: the trace charts are removed; only the live readings and the pass/fail result remain, with larger numbers.
+- The tested-serials list is wider (60/40 split) and shows both the AKASA and OEM serial numbers.
+- Exported report files now start with the work order number (or Individual) and the session date.
+
 WHAT IS NEW IN 1.2.7
 - Gen-1 PDI test screen redesigned so the live readings are the spotlight: a stage rail (OCV, 53 V CV, 55 V CV,
   cutoff) with each stage's state and result, very large load voltage and load current, bigger AC voltage,

@@ -74,7 +74,7 @@ class StageCell(QFrame):
 class HeroTile(QFrame):
     """A very large live reading: caption, a big tabular number, a smaller unit and a muted sub-caption."""
 
-    def __init__(self, caption, unit="", sub="", px=54):
+    def __init__(self, caption, unit="", sub="", px=84):
         super().__init__()
         self.setObjectName("Tile")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)

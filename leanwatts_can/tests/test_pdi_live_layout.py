@@ -138,8 +138,8 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertEqual(tiles["ac_v"].value.text(), "—")
         self.assertEqual(tiles["pf"].value.text(), "—")
 
-    def test_hero_value_is_about_54_px(self):
-        self.assertIn("54px", self.page.reading_tiles["v"].value.styleSheet())
+    def test_hero_value_is_about_84_px(self):
+        self.assertIn("84px", self.page.reading_tiles["v"].value.styleSheet())
 
     # ---- trace
     def test_trace_buffer_is_bounded_and_ignores_empty_points(self):
@@ -230,12 +230,12 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertTrue(page.result_banner.isHidden())
         self.assertTrue(page.chips_row.isHidden())
 
-    def test_trace_stays_visible_after_finish(self):
+    def test_trace_is_not_shown_but_still_buffers(self):
         page = self.page
         page._on_reading({"v": 55.0, "a": 3.0})
         page._on_finished(self.result("PASS"), "")
         self.assertEqual(len(page.trace.buffer), 1)
-        self.assertFalse(page.trace.isHidden())
+        self.assertTrue(page.trace.isHidden())  # operators asked for numbers only
 
     def test_error_finish_shows_banner_and_marks_running_stage_error(self):
         page = self.page
@@ -282,3 +282,14 @@ class LiveLayoutTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SplitAndTraceTests(LiveLayoutTests):
+    def test_serial_list_gets_forty_percent_and_shows_the_serial_numbers(self):
+        page = self.page
+        page.resize(1366, 768)
+        page.show()
+        self.app.processEvents()
+        self.assertFalse(page.table.isColumnHidden(1))  # AKASA serial
+        self.assertFalse(page.table.isColumnHidden(2))  # OEM serial
+        self.assertGreaterEqual(page.table.parentWidget().width(), 360)

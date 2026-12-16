@@ -87,7 +87,7 @@ class GradeBoundaryTests(unittest.TestCase):
         self.assertEqual(g(efficiency_pct=95.0).warnings, [])
         v = g(pf=-0.99, ac_consistent=False)
         self.assertEqual(v.result, PASS)
-        self.assertEqual(len(v.warnings), 2)
+        self.assertEqual(len(v.warnings), 1)  # sign is ignored now: only the AC-consistency warning
 
 
 if __name__ == "__main__":

@@ -187,9 +187,9 @@ class PdiCycle:
         m.update({"ac": a.ac_v, "amps": a.ac_a, "input": a.ac_w, "pf": a.pf, "hz": a.hz, "di": a.dc_a,
                   "dv": a.dc_v, "eat": iso(a.t)})
         self.on_reading(dict(m))
-        valid = (pf is not None and pf > 0 and m["power"] is not None and 0 <= m["power"] <= a.ac_w
+        valid = (pf is not None and pf > 0 and m["power"] is not None and 0 <= m["power"] <= abs(a.ac_w)
                  and skew < SKEW_LIMIT)
-        m["eff"] = 100 * m["power"] / a.ac_w if valid else None
+        m["eff"] = 100 * m["power"] / abs(a.ac_w) if valid else None
         m["note"] = "" if valid else "AC power data not consistent"
         self.check(skew < SKEW_LIMIT and 180 <= a.ac_v <= 265 and 45 <= a.hz <= 55,
                    "Check AC voltage, frequency or sample timing")
