@@ -101,7 +101,8 @@ class PdiPageTests(unittest.TestCase):
         self.assertEqual((session.mode, session.work_order, session.worklist), ("individual", None, None))
         self.assertTrue(self.page.range_button.isHidden())
         self.assertIn("Individual test", self.page.session_title.text())
-        self.assertIn("optional", self.page.oem_label.text())
+        self.assertIn("required", self.page.oem_label.text())
+        self.assertIn("optional", self.page.akasa_label.text())
 
     def test_changed_work_order_invalidates_download(self):
         self.page.work_order.setText("WO-S00479")
@@ -288,7 +289,7 @@ class PdiPageTests(unittest.TestCase):
         self.service.simulation = False
         self.page._set_mode("individual")
         self.page._start_session()
-        self.run_attempt(oem="")
+        self.run_attempt(akasa="", oem="OEM-002")
         self.assertEqual(self.outbox.pending_items(), [])
 
     def test_review_result_shows_review_and_shutdown_warning(self):

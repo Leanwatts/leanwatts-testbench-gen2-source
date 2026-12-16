@@ -29,6 +29,30 @@ def parse(text) -> Optional[Parsed]:
     return Parsed(full, m.group(1), int(m.group(2)), m.group(3) or "")
 
 
+def identity(row):
+    """Old individual records may have only a customer label."""
+    oem = normalise(row.get("oem"))
+    return ("oem", oem) if oem else ("legacy", normalise(row.get("serial")))
+
+
+def position(row, worklist=None):
+    from ..serial_numbers import split_serial_parts
+
+    oem = normalise(row.get("oem"))
+    parts = split_serial_parts(oem)
+    if parts:
+        return int(parts[2])
+    if oem and isinstance(worklist, dict):
+        for item in worklist.get("serials") or []:
+            if isinstance(item, dict) and normalise(item.get("serial")) == oem:
+                seq = item.get("line_seq")
+                if type(seq) is int:
+                    return seq
+                break
+    parsed = parse(oem) or parse(row.get("serial"))
+    return parsed.n if parsed else None
+
+
 def pad(n: int) -> str:
     return f"{int(n):04d}"
 

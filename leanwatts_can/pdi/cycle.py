@@ -182,12 +182,12 @@ class PdiCycle:
         m = self.measure(step, emit=False)  # emitted (and stored) only after the analyzer read, so a slow disk can't skew the pair
         a = self.eic_read()
         skew = abs(a.t - m["t"])
-        va = a.ac_v * a.ac_a
+        from .summary import power_factor
+        pf = power_factor(a.ac_v, a.ac_a, a.ac_w)
         m.update({"ac": a.ac_v, "amps": a.ac_a, "input": a.ac_w, "pf": a.pf, "hz": a.hz, "di": a.dc_a,
                   "dv": a.dc_v, "eat": iso(a.t)})
         self.on_reading(dict(m))
-        valid = (a.ac_w > 0 and va > 0 and a.ac_w <= va + 0.01 and 0 < abs(a.pf) <= 1
-                 and abs(abs(a.pf) - a.ac_w / va) < 0.03 and m["power"] is not None and 0 <= m["power"] <= a.ac_w
+        valid = (pf is not None and pf > 0 and m["power"] is not None and 0 <= m["power"] <= a.ac_w
                  and skew < SKEW_LIMIT)
         m["eff"] = 100 * m["power"] / a.ac_w if valid else None
         m["note"] = "" if valid else "AC power data not consistent"

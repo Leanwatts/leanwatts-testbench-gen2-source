@@ -76,6 +76,22 @@ class PdiEngineIntegrationTests(unittest.TestCase):
             self.page._start_attempt()
             self.assertTrue(wait_for(self.app, lambda: not self.controller.busy, timeout=30))
 
+    def test_ended_oem_only_session_can_be_downloaded_without_resuming(self):
+        from leanwatts_can.pdi_page import PdiReportsPage
+        self.run_unit("", "WO-S00479-1-001")
+        sid = self.controller.session.id
+        self.controller.end_session()
+        reports = PdiReportsPage(self.page)
+        self.addCleanup(reports.deleteLater)
+        reports.refresh()
+        self.assertEqual(reports.sessions.currentData(), sid)
+        self.assertEqual(reports.formats.count(), 4)
+        dest = Path(self.temp.name) / "history.csv"
+        with patch.object(self.page, "_save_path", return_value=str(dest)):
+            reports.save()
+        self.assertIn("WO-S00479-1-001", dest.read_text(encoding="utf-8-sig"))
+        self.assertIsNone(self.controller.session)
+
     def test_engine_phase_names_light_the_four_tiles_and_rows_fill_the_table(self):
         seen = []
         self.controller.phase.connect(lambda name, state: seen.append((name, state)))
@@ -122,7 +138,7 @@ class PdiEngineIntegrationTests(unittest.TestCase):
         self.page._set_mode("individual")
         self.page._start_session()
         self.assertEqual(self.controller.session.mode, "individual")
-        self.run_unit("25A712260002SB50AL", "")
+        self.run_unit("", "OEM-002")
         self.assertEqual(len(self.outbox.pending_items()), 0)
         self.assertEqual(self.page.table.rowCount(), 1)
 

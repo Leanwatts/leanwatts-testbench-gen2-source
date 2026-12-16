@@ -26,7 +26,7 @@ def latest_per_serial(attempts: list) -> list:
     """One latest attempt per full serial, in order of first appearance (reference behaviour)."""
     seen = {}
     for a in attempts:
-        seen[sr.normalise(a["serial"])] = a
+        seen[sr.identity(a)] = a
     return list(seen.values())
 
 
@@ -46,6 +46,13 @@ def _num(v) -> Optional[float]:
     return v if _fin(v) else None
 
 
+def _va_over_w(point, watts):
+    volts, amps = (point or {}).get("ac_v"), (point or {}).get("ac_a")
+    if all(_fin(x) for x in (volts, amps, watts)) and volts > 0 and amps > 0 and watts:
+        return volts * amps / abs(watts)
+    return None
+
+
 def _row_values(a: dict) -> dict:
     m, d = a.get("measurements") or {}, a.get("details") or {}
     p55 = m.get("v55") or {}
@@ -59,7 +66,7 @@ def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optio
     records = latest_per_serial(attempts)
     labels = ["AKASA CLEAN ENERGY PVT.LTD.", "PDI REPORT – AKASA CHARGER",
               "DISPATCHED ON: " + dispatch_text(dispatch_date), "Charger specification:  57V 25A"]
-    widths = [7, 24, 22, 17.38, 17.38, 17, 19.88, 19.63, 12, 19.75, 21, 15, 23.75, 17.63, 17.25, 19.75, 13, 19]
+    widths = [7, 24, 22, 17.38, 17.38, 17, 19.88, 19.63, 19, 19.75, 21, 15, 23.75, 17.63, 17.25, 19.75, 13, 19]
 
     def txt(ref, s, v):
         return f'<c r="{ref}" s="{s}" t="inlineStr"><is><t xml:space="preserve">{_x(v)}</t></is></c>'
@@ -97,15 +104,32 @@ def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optio
         c.append(fcell(f"F{j}", 6, f'IF(COUNT(D{j}:E{j})=2,D{j}*E{j},"")', fval))
         c.append(numc(f"G{j}", 5, v["ac"]))
         c.append(numc(f"H{j}", 5, v["amps"]))
-        c.append(numc(f"I{j}", 5, v["pf"]))
-        jv = None
-        if v["pf_ok"]:
-            jv = v["ac"] * v["amps"] * abs(v["pf"])
-            c.append(fcell(f"J{j}", 6, f'IF(AND(COUNT(G{j}:I{j})=3,G{j}>0,H{j}>0,ABS(I{j})>0,ABS(I{j})<=1),G{j}*H{j}*ABS(I{j}),"")', jv))
-        else:
-            c.append(f'<c r="J{j}" s="6"/>')
+        if "analyzer_pf55" in d:
+            watts = d.get("ac_w55")
+            jv = watts if v["pf_ok"] else None
+            if v["pf_ok"]:
+                c.append(fcell(f"I{j}", 5, f'IF(AND(COUNT(G{j}:H{j},J{j})=3,G{j}>0,H{j}>0,J{j}>0,J{j}<=G{j}*H{j}),J{j}/(G{j}*H{j}),"")', v["pf"]))
+            else:
+                ratio = _va_over_w({"ac_v": v["ac"], "ac_a": v["amps"]}, watts)
+                if ratio is not None and ratio < 1:
+                    formula = f'IFERROR("VA/|W| "&TEXT(G{j}*H{j}/ABS(J{j}),"0.000"),"Check PF")'
+                    c.append(fcell(f"I{j}", 5, formula, f"VA/|W| {ratio:.3f}"))
+                else:
+                    c.append(txt(f"I{j}", 5, "Check PF" if watts is not None else ""))
+            c.append(numc(f"J{j}", 6, watts))
+        else:  # preserve the original calculation for historical records
+            c.append(numc(f"I{j}", 5, v["pf"]))
+            jv = None
+            if v["pf_ok"]:
+                jv = v["ac"] * v["amps"] * abs(v["pf"])
+                c.append(fcell(f"J{j}", 6, f'IF(AND(COUNT(G{j}:I{j})=3,G{j}>0,H{j}>0,ABS(I{j})>0,ABS(I{j})<=1),G{j}*H{j}*ABS(I{j}),"")', jv))
+            else:
+                c.append(f'<c r="J{j}" s="6"/>')
         kv = fval / jv * 100 if fval is not None and jv else None
-        c.append(fcell(f"K{j}", 6, f'IF(AND(ISNUMBER(F{j}),ISNUMBER(J{j}),J{j}>0),F{j}/J{j}*100,"")', kv))
+        if "analyzer_pf55" in d and not v["pf_ok"]:
+            c.append(numc(f"K{j}", 6, None))
+        else:
+            c.append(fcell(f"K{j}", 6, f'IF(AND(ISNUMBER(F{j}),ISNUMBER(J{j}),J{j}>0),F{j}/J{j}*100,"")', kv))
         c.append(numc(f"L{j}", 5, v["ocv"]))
         c.append(numc(f"M{j}", 5, v["cutoff"]))
         c.append(numc(f"N{j}", 5, v["peak"]))
@@ -126,7 +150,7 @@ def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optio
     n = len(records)
     if n:
         cf.append(f'<conditionalFormatting sqref="I6:I{n + 5}"><cfRule type="expression" dxfId="0" priority="{n + 1}">'
-                  f'<formula>OR(I6&lt;0,NOT(ISNUMBER(J6)))</formula></cfRule></conditionalFormatting>')
+                  f'<formula>OR(NOT(ISNUMBER(I6)),I6&lt;0,NOT(ISNUMBER(J6)))</formula></cfRule></conditionalFormatting>')
     cols = "<cols>" + "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths, 1)) + "</cols>"
     merges = "<mergeCells count=\"4\">" + "".join(f'<mergeCell ref="A{r}:R{r}"/>' for r in range(1, 5)) + "</mergeCells>"
     drawing = '<drawing r:id="rId1"/>' if logo_png else ""
@@ -206,7 +230,8 @@ FULL_HEADERS = ["Work order", "Stage", "Operator", "Session UTC", "Serial", "OEM
                 "55 V EIC DC A", "Peak taper V", "Zero current V", "Last loaded V", "Last stable mean A",
                 "Zero observed at setting A", "Taper endpoint", "55 V validated measured efficiency %", "Measured peak W",
                 "55 V PF-adjusted AC W", "Last stable setting A", "Recipe settings", "Cutoff source", "Simulation",
-                "Warnings", "Attempt ID"]
+                "Warnings", "Attempt ID", "53 V analyzer PF", "55 V analyzer PF",
+                "53 V VA/|W| (diagnostic)", "55 V VA/|W| (diagnostic)"]
 
 
 def full_csv(session: dict, attempts: list) -> str:
@@ -229,7 +254,8 @@ def full_csv(session: dict, attempts: list) -> str:
                     d.get("zero_v"), d.get("last_loaded_v"), d.get("last_stable_a"), d.get("cutoff_set_a"), d.get("endpoint"),
                     d.get("measured_eff55_pct"), d.get("measured_peak_w"), d.get("calculated_ac_w55"), d.get("last_set_a"),
                     json.dumps(rec, sort_keys=True), d.get("cutoff_source"), "YES" if a.get("simulation") else "",
-                    "; ".join(a.get("warnings") or []), a["id"]])
+                    "; ".join(a.get("warnings") or []), a["id"], d.get("analyzer_pf53"), d.get("analyzer_pf55"),
+                    _va_over_w(m.get("v53"), d.get("ac_w53")), _va_over_w(m.get("v55"), d.get("ac_w55"))])
     return _csv(out)
 
 
@@ -240,16 +266,16 @@ def range_csv(session: dict, attempts: list) -> str:
         return _csv(out)
     slots = {}
     for a in attempts:
-        p = sr.parse(a["serial"])
-        if p:
-            prev = slots.get(p.n)
-            slots[p.n] = (a, (prev[1] if prev else 0) + 1)
+        n = sr.position(a, session.get("worklist"))
+        if n is not None:
+            key = (n, sr.identity(a))
+            prev = slots.get(key)
+            slots[key] = (a, (prev[1] if prev else 0) + 1)
     first, last = session["range_first"], session["range_last"]
-    for n in range(first, last + 1):
-        if n not in slots:
+    for (n, _), (a, cnt) in sorted(slots.items()):
+        if not first <= n <= last:
             continue
-        a, cnt = slots[n]
-        out.append([session.get("work_order") or "", session["stage"], sr.pad(first), sr.pad(last), sr.pad(n), a["serial"],
+        out.append([session.get("work_order") or "", session["stage"], sr.pad(first), sr.pad(last), sr.pad(n), a.get("oem") or a["serial"],
                     a.get("result") or "PENDING", cnt, "YES" if a.get("retest") or cnt > 1 else "", a["id"],
                     a.get("previous_result"), json.dumps(session.get("changes") or []) if len(out) == 1 else ""])
     return _csv(out)
@@ -285,7 +311,7 @@ def validate_backup(doc) -> tuple:
         sr.validate_range(str(s["range_first"]), str(s["range_last"]))
     runs = []
     for r in s["runs"]:
-        if not (isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("serial"), str) and sr.normalise(r["serial"])
+        if not (isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("serial"), str) and (sr.normalise(r["serial"]) or (isinstance(r.get("oem"), str) and sr.normalise(r["oem"])))
                 and r.get("session_id") == s["id"] and isinstance(r.get("readings", []), list)
                 and all(isinstance(t, dict) for t in r.get("readings", []))
                 and r.get("result") in ("PASS", "FAIL", "REVIEW", "SIMULATION") and isinstance(r.get("recipe"), dict)

@@ -16,6 +16,20 @@ def _round(x, n=3):
     return None if x is None else round(x, n)
 
 
+def power_factor(volts, amps, watts):
+    """Signed true PF from simultaneous RMS voltage, RMS current and active power."""
+    if not all(_fin(x) for x in (volts, amps, watts)) or volts <= 0 or amps <= 0:
+        return None
+    va = volts * amps
+    return watts / va if _fin(va) and va > 0 and abs(watts) <= va else None
+
+
+def _stable_pf(samples):
+    if any(power_factor(t.get("ac"), t.get("amps"), t.get("input")) is None for t in samples):
+        return None
+    return power_factor(_avg(samples, "ac"), _avg(samples, "amps"), _avg(samples, "input"))
+
+
 def summarise(rows: list, outcome, complete: bool) -> tuple:
     """Return (measurements dict as in contract A2, details dict). `complete` gates the cutoff value."""
     a = [r for r in rows if r.get("stable") and r.get("step") == "CV 53 V"]
@@ -24,13 +38,10 @@ def summarise(rows: list, outcome, complete: bool) -> tuple:
     peak_a = round(max(ok), 3) if ok else None
     pw = [r["power"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("power"))]
     pi = [r["input"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("input"))]
-    pf55 = _avg(b, "pf")
+    pf53, pf55 = _stable_pf(a), _stable_pf(b)
     acw55 = _avg(b, "input")
-    pf_ok = bool(pf55 not in (None, 0) and all(_fin(t.get("input")) and t["input"] > 0 and t.get("ac", 0) > 0
-                                              and t.get("amps", 0) > 0 and abs(t["pf"]) <= 1 and t["pf"] * pf55 > 0
-                                              for t in b))
-    ac55, amps55 = _avg(b, "ac"), _avg(b, "amps")
-    calculated = ac55 * amps55 * abs(pf55) if pf_ok and ac55 is not None and amps55 is not None else None
+    pf_ok = pf55 is not None and pf55 > 0 and all(t["input"] > 0 for t in b)
+    calculated = acw55 if pf_ok else None
     v55, i55 = _avg(b, "v"), _avg(b, "i")
     eff = 100 * v55 * i55 / calculated if calculated and calculated > 0 and v55 is not None and i55 is not None else None
     w55 = _avg(b, "power")
@@ -45,14 +56,15 @@ def summarise(rows: list, outcome, complete: bool) -> tuple:
     def pt(rr):
         if not rr or _avg(rr, "v") is None:
             return None
-        return {"v": _avg(rr, "v"), "a": _avg(rr, "i"), "ac_v": _avg(rr, "ac"), "ac_a": _avg(rr, "amps"), "pf": _avg(rr, "pf")}
+        return {"v": _avg(rr, "v"), "a": _avg(rr, "i"), "ac_v": _avg(rr, "ac"), "ac_a": _avg(rr, "amps"), "pf": _stable_pf(rr)}
 
     m = {"ocv_v": outcome.ocv, "v53": pt(a), "v55": pt(b), "cutoff_v": cutoff, "peak_a": peak_a,
          "max_power_w": cutoff * peak_a if cutoff is not None and peak_a is not None else None,
          "efficiency_pct": eff, "efficiency_validated": False}
     d = {"i53": _avg(a, "i"), "i55": i55, "v53": _avg(a, "v"), "v55": v55, "w53": w53, "w55": w55, "ac_w53": acw53,
          "ac_w55": acw55, "eff53_pct": eff53, "measured_eff55_pct": measured_eff, "pf_ok": pf_ok,
-         "calculated_ac_w55": calculated, "hz53": _avg(a, "hz"), "hz55": _avg(b, "hz"), "pf53": _avg(a, "pf"),
+         "calculated_ac_w55": calculated, "hz53": _avg(a, "hz"), "hz55": _avg(b, "hz"), "pf53": pf53,
+         "analyzer_pf53": _avg(a, "pf"), "analyzer_pf55": _avg(b, "pf"),
          "pf55": pf55, "eic_dc_a53": _avg(a, "di"), "eic_dc_a55": _avg(b, "di"),
          "max_ac_w": max(pi) if pi else None, "measured_peak_w": max(pw) if pw else None,
          "peak_taper_v": outcome.peak_v, "zero_v": outcome.zero_v, "last_loaded_v": outcome.last_v,

@@ -14,6 +14,9 @@ A run with fake instruments (obj.simulation True) is marked simulation, graded S
 from __future__ import annotations
 
 import json
+import hashlib
+import re
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -107,6 +110,7 @@ class PdiSession:
     # ---- identity
     id = property(lambda s: s._row["id"])
     mode = property(lambda s: s._row["mode"])
+    worklist = property(lambda s: s._row.get("worklist"))
     work_order = property(lambda s: s._row.get("work_order"))
     stage = property(lambda s: s._row["stage"])
     ended = property(lambda s: bool(s._row.get("ended_at")))
@@ -140,9 +144,9 @@ class PdiSession:
             raise ValueError("An individual test has no range.")
         a, b = sr.validate_range(first, last)
         for t in self.attempts():
-            p = sr.parse(t["serial"])
-            if not (p and a <= p.n <= b):
-                raise ValueError(f"Keep already tested serial {t['serial']} inside the range.")
+            n = sr.position(t, self.worklist)
+            if n is None or not a <= n <= b:
+                raise ValueError(f"Keep already tested serial {t.get('oem') or t['serial']} inside the range.")
         ch = list(self._row.get("changes") or [])
         ch.append({"at": _now_iso(self._svc.clock), "from": {"first": self.range[0], "last": self.range[1]},
                    "to": {"first": a, "last": b}})
@@ -161,9 +165,9 @@ class PdiSession:
         full = sr.normalise(akasa_serial)
         oem = sr.normalise(oem_serial) or None
         res = lambda st, msg, **k: ScanResult(st, msg, full, oem, **k)
-        if not full:
-            return res("wrong_prefix", "Scan a serial number.")
-        if self.mode == "wo":
+        if not oem:
+            return res("oem_required", "Scan the OEM serial for this unit.")
+        if self.mode == "wo" and full:
             p = sr.parse(full)
             if not p or not p.prefix:
                 return res("wrong_prefix", "Scan the full charger serial with four ending digits, with or without SB50AL.")
@@ -174,13 +178,20 @@ class PdiSession:
             if seed and (p.prefix != seed.prefix or p.suffix != seed.suffix):
                 return res("wrong_prefix", f"Wrong work-order format. Expected {seed.prefix}####{seed.suffix}. "
                                            "Check the label or switch work orders.")
-            if not oem:
-                return res("oem_required", "Scan the OEM serial (the work-order serial) for this unit.")
+        if self.mode == "wo":
             known = sr.worklist_serials(self._row.get("worklist"))
             if known is not None and oem not in known:
                 return res("oem_not_in_work_order", f"{oem} is not a unit of {self.work_order}.")
-        same = [t for t in self.attempts() if sr.normalise(t["serial"]) == full]
-        prev = same[-1] if same else self._svc.store.last_for_serial(full)
+            n = sr.position({"oem": oem, "serial": full}, self.worklist)
+            lo, hi = self.range
+            if n is None or not lo <= n <= hi:
+                return res("out_of_range", "Check the OEM serial against the selected work-order range.")
+        same = [t for t in self.attempts() if sr.normalise(t.get("oem")) == oem]
+        if full and any(t["serial"] == full and t.get("oem") and t["oem"] != oem for t in self.attempts()):
+            return res("label_conflict", "This AKASA serial is already assigned to a different OEM serial.")
+        prev = same[-1] if same else self._svc.store.last_for_oem(oem)
+        if full and not prev:
+            prev = self._svc.store.last_for_serial(full)
         if prev:
             where = f"Attempt {len(same) + 1} in this session" if same else "Previously tested on this PC"
             return res("retest_needs_confirm", f"RETEST · Previous result {prev.get('result') or 'REVIEW'} · {where} · "
@@ -206,14 +217,14 @@ class PdiSession:
         atts = self.attempts()
         count = {}
         for a in atts:
-            k = sr.normalise(a["serial"])
+            k = sr.identity(a)
             count[k] = count.get(k, 0) + 1
         out = []
         for a in exports.latest_per_serial(atts):
             m, d = a["measurements"] or {}, a["details"] or {}
-            p = sr.parse(a["serial"])
-            out.append({"id": a["id"], "serial": a["serial"], "oem": a.get("oem"), "number": p.n if p else None,
-                        "attempt_no": a["attempt_no"], "attempts": count[sr.normalise(a["serial"])], "result": a["result"],
+            number = sr.position(a, self.worklist)
+            out.append({"id": a["id"], "serial": a["serial"], "oem": a.get("oem"), "number": number,
+                        "attempt_no": a["attempt_no"], "attempts": count[sr.identity(a)], "result": a["result"],
                         "retest": a["retest"], "previous_result": a["previous_result"], "ocv_v": m.get("ocv_v"),
                         "cutoff_v": m.get("cutoff_v"), "peak_a": m.get("peak_a"), "v53": m.get("v53"), "v55": m.get("v55"),
                         "efficiency_pct": m.get("efficiency_pct"), "efficiency_validated": False,
@@ -231,9 +242,9 @@ class PdiSession:
         lo, hi = self.range
         nums = {}
         for t in latest:
-            p = sr.parse(t["serial"])
-            if p:
-                nums[p.n] = t
+            n = sr.position(t, self.worklist)
+            if n is not None:
+                nums[n] = t
         pending = sr.pending_positions(lo, hi, nums.keys())
         io, ih = self._row.get("initial_first"), self._row.get("initial_last")
         return {"total": hi - lo + 1, "tested": hi - lo + 1 - len(pending), "pending": [sr.pad(n) for n in pending],
@@ -248,6 +259,7 @@ class PdiSession:
         if not self.ended:
             self._svc.store.update_session(self.id, ended_at=_now_iso(self._svc.clock))
             self._refresh()
+            self._svc.save_reports(self.id)
 
 
 def _counts(latest):
@@ -259,8 +271,10 @@ def _counts(latest):
 
 class PdiService:
     def __init__(self, data_dir, *, load_factory, eic_factory, clock=time.time, tool_version="",
-                 sleep=time.sleep, port_lister=None, station=None):
+                 sleep=time.sleep, port_lister=None, station=None, reports_dir=None):
         self.data_dir = Path(data_dir)
+        self.reports_dir = Path(reports_dir) if reports_dir else None
+        self.report_error = ""
         self.load_factory, self.eic_factory = load_factory, eic_factory
         self.clock, self.sleep, self.tool_version, self.station = clock, sleep, tool_version, station
         self._port_lister = port_lister
@@ -403,7 +417,7 @@ class PdiService:
         return PdiSession(self, row)
 
     def interrupted_attempts(self) -> list:
-        return [{"id": a["id"], "session_id": a["session_id"], "serial": a["serial"], "started_at": a["started_at"],
+        return [{"id": a["id"], "session_id": a["session_id"], "serial": a.get("oem") or a["serial"], "started_at": a["started_at"],
                  "result": a["result"], "reasons": a["reasons"]} for a in self.store.interrupted()]
 
     # ---- backup / restore
@@ -449,6 +463,39 @@ class PdiService:
             raise ValueError("Session not found.")
         return s, self.store.attempts(session_id)
 
+    def report_folder(self, session_id):
+        session = self.store.session(session_id)
+        if not session or self.reports_dir is None:
+            raise ValueError("Report folder unavailable.")
+        label = session.get("work_order") or "Individual"
+        prefix = re.sub(r"[^A-Za-z0-9_-]", "_", str(label))[:40]
+        stamp = re.sub(r"[^0-9]", "", session["created_at"])[:14]
+        token = hashlib.sha256(session_id.encode()).hexdigest()[:12]
+        return self.reports_dir / f"{prefix}_{stamp}_{token}"
+
+    def save_reports(self, session_id):
+        """Publish complete files only. A locked Excel file must not invalidate the test."""
+        if self.reports_dir is None:
+            return
+        self.report_error = ""
+        try:
+            folder = self.report_folder(session_id)
+            folder.mkdir(parents=True, exist_ok=True)
+            jobs = [("Full.csv", self.export_full_csv)]
+            if self.store.session(session_id)["mode"] == "wo":
+                jobs.append(("Range.csv", self.export_range_csv))
+            jobs.append(("AKASA.xlsx", lambda sid, path: self.export_akasa_xlsx(sid, path, None)))
+            for name, export in jobs:
+                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
+                    temp = Path(handle.name)
+                try:
+                    export(session_id, temp)
+                    temp.replace(folder / name)
+                finally:
+                    temp.unlink(missing_ok=True)
+        except Exception as exc:
+            self.report_error = f"Result saved in station history. Report export failed: {exc}"
+
     def export_akasa_xlsx(self, session_id, dest, dispatch_date):
         s, a = self._sess_atts(session_id)
         Path(dest).write_bytes(exports.akasa_workbook(s, a, dispatch_date, self._logo()))
@@ -473,8 +520,10 @@ class PdiService:
     def _run_locked(self, sess, sc, cb, stop):
         st = self.store
         recipe = self.recipe()
-        same = [t for t in sess.attempts() if sr.normalise(t["serial"]) == sc.akasa_serial]
-        prev = same[-1] if same else st.last_for_serial(sc.akasa_serial)
+        same = [t for t in sess.attempts() if sr.normalise(t.get("oem")) == sc.oem_serial]
+        prev = same[-1] if same else st.last_for_oem(sc.oem_serial)
+        if sc.akasa_serial and not prev:
+            prev = st.last_for_serial(sc.akasa_serial)
         aid = self._unique_id()
         started = _now_iso(self.clock)
         st.insert_attempt({"id": aid, "session_id": sess.id, "seq": st.next_seq(), "serial": sc.akasa_serial,
@@ -527,7 +576,7 @@ class PdiService:
             st.add_reading(aid, i, row)
         complete = outcome.status == "complete"
         meas, det = summarise(outcome.rows, outcome, complete)
-        pf = (meas.get("v55") or {}).get("pf")
+        pf = det.get("analyzer_pf55")  # retain sign warning for the raw analyzer register
         v = grade(recipe=recipe, completed=complete, shutdown_verified=outcome.off, local_verified=outcome.local,
                   ocv_v=meas["ocv_v"], cutoff_v=meas["cutoff_v"], peak_a=meas["peak_a"], last_stable_a=outcome.last_stable_a,
                   endpoint_confirmed=bool(outcome.event) and complete, simulation=simulation,
@@ -544,6 +593,7 @@ class PdiService:
         if simulation and not sess._row["simulation"]:
             st.update_session(sess.id, simulation=1)
             sess._refresh()
+        self.save_reports(sess.id)
         payload = None
         if not simulation and sess.mode == "wo" and v.result in RESULT_TO_DASH:
             payload = self._payload(sess, aid, sc, v, meas, det, recipe, started, finished, outcome, len(same) + 1, prev)
@@ -562,7 +612,7 @@ class PdiService:
                            "started_at": started, "finished_at": finished, "retest": bool(prev),
                            "previous_result": prev["result"] if prev else None, "details": det,
                            "shutdown_verified": bool(outcome.off and outcome.local), "event": outcome.event,
-                           "efficiency_note": "Efficiency unverified (PF sign not yet checked on the bench)"}}
+                           "efficiency_note": "Calculated PF from measured AC watts and RMS volts and amps"}}
 
 
 def _close(obj):

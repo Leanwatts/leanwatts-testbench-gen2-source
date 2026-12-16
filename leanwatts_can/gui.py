@@ -38,7 +38,7 @@ from .dashboard_settings_page import DashboardSettingsPage
 from .outbox import Outbox
 from .outbox_service import OutboxService, PdiOutboxService
 from .pdi_controller import PdiController
-from .pdi_page import PdiPage, PdiRecipesPage
+from .pdi_page import PdiPage, PdiRecipesPage, PdiReportsPage
 from .appearance_settings import AppearanceSettings
 from .about_page import AboutPage
 from .branding import app_icon, logo_label, footer_widget
@@ -146,11 +146,12 @@ class CalibrationWindow(QMainWindow):
         self.about_page.updates_requested.connect(lambda: self.settings_page.setCurrentWidget(self.update_page))
         self.home_page = self._make_home()
         self.pdi_recipes = PdiRecipesPage(self.pdi_page)
+        self.pdi_reports = PdiReportsPage(self.pdi_page)
         self.workspace = "home"
         for name, page in (("Home", self.home_page),
                           ("Auto Calibration Session", self.operator_page),
                           ("Test", self.test_page),
-                          ("PDI", self.pdi_page), ("Recipes", self.pdi_recipes),
+                          ("PDI", self.pdi_page), ("Recipes", self.pdi_recipes), ("All Sessions Reports", self.pdi_reports),
                           ("Firmware Programming", self.firmware_page),
                           ("Variant Recipes", self.recipes), ("History && Reports", self.history_page),
                           ("Load Setup", self.load_setup), ("Manual Calibration", self.legacy_page),
@@ -241,7 +242,7 @@ class CalibrationWindow(QMainWindow):
         for index in range(self.tabs.count()):
             page = self.tabs.widget(index)
             common = page in (self.home_page, self.settings_page)
-            pdi = page in (self.pdi_page, self.pdi_recipes)
+            pdi = page in (self.pdi_page, self.pdi_recipes, self.pdi_reports)
             self.tabs.setTabVisible(index, common or (pdi and key == "pdi") or (not pdi and key == "eol"))
 
     def _close_foreign_session(self, person):
@@ -351,7 +352,10 @@ class CalibrationWindow(QMainWindow):
         from .pdi.eic import EicAnalyzer
         from .pdi.load import MaynuoPdiLoad
         from .pdi.service import PdiService
-        return PdiService(self.data_dir / "pdi", load_factory=MaynuoPdiLoad.for_port,
+        from PySide6.QtCore import QStandardPaths
+        docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        reports = (Path(docs) if docs else Path.home() / "Documents") / "Leanwatts" / "Gen-1 PDI" / "Reports"
+        return PdiService(self.data_dir / "pdi", load_factory=MaynuoPdiLoad.for_port, reports_dir=reports,
                           eic_factory=EicAnalyzer, tool_version=VERSION)
 
     def _auto_report(self, session, serial):
@@ -404,7 +408,7 @@ class CalibrationWindow(QMainWindow):
         self.run_stop.setVisible(active)
         for index in range(self.settings_page.count()):
             self.settings_page.widget(index).setEnabled(not active)
-        for page in (self.recipes, self.load_setup, self.legacy_page, self.home_page, self.pdi_recipes):
+        for page in (self.recipes, self.load_setup, self.legacy_page, self.home_page, self.pdi_recipes, self.pdi_reports):
             self.tabs.setTabEnabled(self.tabs.indexOf(page), not active)
         self.recipes.set_busy(active)
         self.mode_badge.setText("RUNNING" if active else
