@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .operator_signin import SignedInBar
+from .pdi_controller import HandoverNeeded
 from .pdi_live import Chip, HeroTile, StageCell
 from .pdi_trace import PdiTrace
 from .pdi.recipe import FIELDS as RECIPE_FIELDS
@@ -1215,7 +1216,19 @@ class PdiPage(QWidget):
             return
         self.controller.operator = self.signin.operator
         try:
-            self.controller.resume_session(session_id)
+            try:
+                self.controller.resume_session(session_id)
+            except HandoverNeeded as handover:
+                who = getattr(handover.owner, "name", "") or "the previous operator"
+                mine = self.signin.operator.name if self.signin.operator else "you"
+                answer = QMessageBox.question(
+                    self, "Shift handover?",
+                    f"This session was started by {who}.\n\nTake it over as {mine}? The handover is written into the "
+                    f"session history. Tests already run stay under {who}; new ones are recorded under {mine}.")
+                if answer != QMessageBox.StandardButton.Yes:
+                    self.start_error.setText("Handover cancelled.")
+                    return
+                self.controller.resume_session(session_id, take_over=True)
         except ValueError as exc:
             self.start_error.setText(str(exc))
             return

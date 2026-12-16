@@ -125,12 +125,21 @@ class PdiEngineIntegrationTests(unittest.TestCase):
         self.page._save_exit()
         self.page.signin.set_sign_in(SignIn(Operator("Meena", "LW-200", "web")))
         self.page.refresh_start()
-        self.page._resume()  # started by LW-131: another employee may not take it over
+        asked = []
+        from unittest import mock
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch.object(QMessageBox, "question", side_effect=lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No):
+            self.page._resume()  # started by LW-131: the next operator must confirm a handover, and may decline
         self.assertIsNone(self.controller.session)
-        self.assertIn("that person must end it", self.page.start_error.text())
-        self.page.signin.set_sign_in(SignIn(Operator("Same person", "LW-131", "web")))
-        self.page._resume()
-        self.assertEqual(self.controller.session.operator.employee_id, "LW-131")
+        self.assertIn("Handover cancelled", self.page.start_error.text())
+        self.assertIn("Take it over as Meena", asked[0])
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.page._resume()  # confirmed: Meena carries on under her own name
+        self.assertEqual(self.controller.session.operator.employee_id, "LW-200")
+        self.page._save_exit()
+        self.page.signin.set_sign_in(SignIn(Operator("Same person", "LW-200", "web")))
+        self.page._resume()  # the session is Meena's now: resuming as her needs no handover
+        self.assertEqual(self.controller.session.operator.employee_id, "LW-200")
         self.assertEqual(self.page.table.rowCount(), 1)
 
     def test_individual_session_runs_and_sends_nothing(self):

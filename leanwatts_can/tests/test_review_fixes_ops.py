@@ -159,7 +159,7 @@ class RetryTests(Base):
 
 
 class ResumeOwnershipTests(Base):
-    def test_resume_by_another_employee_is_refused_and_keeps_the_owner(self):
+    def test_resume_by_another_employee_needs_a_confirmed_handover_and_keeps_the_owner_until_then(self):
         service = FakePdiService()
         controller = PdiController(lambda: service, outbox=None, station_name=lambda: "x")
         owner = Operator("Ben Roy", "LW-200", "password")
@@ -169,9 +169,13 @@ class ResumeOwnershipTests(Base):
         with self.assertRaises(ValueError) as caught:
             controller.resume_session(session.id)
         self.assertIn("Started by Ben Roy", str(caught.exception))
-        self.assertIn("sign in as them", str(caught.exception))
-        self.assertEqual(session.operator.employee_id, "LW-200")
+        self.assertIn("Confirm the handover", str(caught.exception))
+        self.assertEqual(session.operator.employee_id, "LW-200")  # not taken silently
         self.assertIsNone(controller.session)
+        self.assertIs(controller.resume_session(session.id, take_over=True), session)  # the confirmed handover
+        self.assertEqual(session.operator.employee_id, "LW-131")
+        controller.session = None
+        session.operator = Operator("Ben Roy", "LW-200", "password")
         controller.operator = Operator("Ben Roy", "LW-200", "password")
         self.assertIs(controller.resume_session(session.id), session)
 
