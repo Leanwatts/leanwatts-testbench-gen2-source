@@ -1,0 +1,31 @@
+name: Private pilot 1.2.12
+on:
+  push:
+    branches: [build/station-1.2.12-rc1]
+permissions:
+  contents: write
+jobs:
+  build:
+    if: github.event.repository.private && github.repository == 'tanuj-ui11/leanwatts-testbench-gen2-source'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 20fc9f341c589b73e25c56b255063e70a2111c0a
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch exact base installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v1.2.11 --repo "$env:GITHUB_REPOSITORY" --pattern Leanwatts-Testbench-Gen2-Setup-1.2.11.exe --output base.exe
+      - name: Build and verify packages
+        run: python tools/package_station.py base.exe candidate
+      - name: Publish pilot separately from the stable updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create v1.2.12-rc.1 --repo "$GITHUB_REPOSITORY" --target 20fc9f341c589b73e25c56b255063e70a2111c0a --prerelease --latest=false --title "1.2.12 pilot | SKD/SF station" --notes "Bench validation pending. For a pilot station on 1.2.11 extract the local ZIP and select its EXE in Settings, Software Updates, Install local test update. Use an approved local profile and approved limits. Serial verification only. Keep live work orders on stable until validated." candidate/*.exe candidate/*.exe.sha256 candidate/*-local.zip candidate/*-local.zip.sha256 candidate/update-manifest.json candidate/build-summary.json
