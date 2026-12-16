@@ -379,7 +379,7 @@ class PdiPage(QWidget):
         self._load_ports = []
         self._eic_ports = []
         self._last_result = None
-        self._instruments_ok = False  # set by a passing Check both; required before a test starts
+        self._instruments_ok = False  # set by a passing Check connection; required before a test starts
         self._build(client_provider)
         controller.phase.connect(self._on_phase)
         controller.reading.connect(self._on_reading)
@@ -515,18 +515,14 @@ class PdiPage(QWidget):
         form2.addRow("EIC analyzer", self.eic_port)
         instruments.body.addLayout(form2)
         row = QHBoxLayout()
-        self.find_eic_button = QPushButton("Find EIC")
-        self.find_eic_button.clicked.connect(self._find_eic)
-        self.pair_load_button = QPushButton("Pair load")
-        self.pair_load_button.clicked.connect(self._pair_load)
-        self.check_button = QPushButton("Check both")
-        self.check_button.clicked.connect(self._check_both)
+        self.check_button = QPushButton("Check connection")
+        self.check_button.setObjectName("Primary")
+        self.check_button.clicked.connect(self._check_connection)
         for combo in (self.load_port, self.eic_port):
             combo.currentIndexChanged.connect(self._ports_changed)
-        for button in (self.find_eic_button, self.pair_load_button, self.check_button):
-            row.addWidget(button)
+        row.addWidget(self.check_button)
         instruments.body.addLayout(row)
-        self.instrument_status = caption("Connect both instruments with the charger off, then press Check both. "
+        self.instrument_status = caption("Connect both instruments with the charger off, then press Check connection. "
                                          "The check only reads; the load input stays off.")
         instruments.body.addWidget(self.instrument_status)
         right.addWidget(instruments)
@@ -992,33 +988,6 @@ class PdiPage(QWidget):
         self.work_order.set_entries(wol.build_entries(list(rows), datetime.now().astimezone()), note)
         self.work_order.setToolTip(note)
 
-    def _find_eic(self):
-        service = self.controller.service
-        if service is None:
-            return
-        try:
-            self._eic_ports = list(service.find_eic_ports())
-        except Exception as exc:
-            self.instrument_status.setText("Could not list the ports: " + str(exc))
-            return
-        self._fill_ports(self.eic_port, self._eic_ports)
-        self.instrument_status.setText(f"{len(self._eic_ports)} EIC adapter(s) found." if self._eic_ports else
-                                       "No EIC analyzer found. Windows must list a COM port under Ports (COM & LPT); "
-                                       "a USB converter entry alone is not enough.")
-
-    def _pair_load(self):
-        service = self.controller.service
-        if service is None:
-            return
-        try:
-            self._load_ports = list(service.find_load_ports())
-        except Exception as exc:
-            self.instrument_status.setText("Could not list the ports: " + str(exc))
-            return
-        self._fill_ports(self.load_port, self._load_ports)
-        self.instrument_status.setText(f"{len(self._load_ports)} Maynuo load port(s) found." if self._load_ports else
-                                       "No Maynuo load found. Check the USB cable and the port in Windows.")
-
     @staticmethod
     def _fill_ports(combo, ports):
         combo.clear()
@@ -1032,14 +1001,61 @@ class PdiPage(QWidget):
     def _ports_changed(self, *_):
         self._instruments_ok = False
 
-    def _check_both(self):
-        load, eic = self.load_port.currentData(), self.eic_port.currentData()
-        if not load or not eic:
-            self.instrument_status.setText("Press Find EIC and Pair load first, and pick one port for each instrument.")
+    @staticmethod
+    def _choose_port(candidates, current):
+        """The port to use without asking: the one already selected if it is still listed, else the only one."""
+        ports = [str(c.get("port") or c.get("device") or "") for c in candidates]
+        if current and current in ports:
+            return current
+        return ports[0] if len(ports) == 1 else None
+
+    @staticmethod
+    def _select_port(combo, port):
+        index = combo.findData(port)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _check_connection(self):
+        """One button: find the analyzer, pair the load, then run the read-only check of both."""
+        service = self.controller.service
+        if service is None:
+            self.instrument_status.setText(self.controller.service_error or "PDI is not ready.")
             return
-        if load == eic:
-            self.instrument_status.setText("The load and the analyzer must be on different ports.")
+        self.instrument_status.setText("Looking for the instruments...")
+        try:
+            eic_ports = list(service.find_eic_ports())
+            all_ports = list(service.find_load_ports())
+        except Exception as exc:
+            self.instrument_status.setText("Could not list the ports: " + str(exc))
             return
+        self._eic_ports = eic_ports
+        previous_eic, previous_load = self.eic_port.currentData(), self.load_port.currentData()  # before refilling
+        self._fill_ports(self.eic_port, eic_ports)
+        eic = self._choose_port(eic_ports, previous_eic)
+        if not eic_ports:
+            self._fill_ports(self.load_port, [])
+            self.instrument_status.setText("No EIC analyzer found. Windows must list a COM port under Ports (COM & LPT); "
+                                           "a USB converter entry alone is not enough.")
+            return
+        if eic is None:
+            self._fill_ports(self.load_port, [])
+            self.instrument_status.setText(f"{len(eic_ports)} EIC adapters found. Pick the analyzer in its list, then press "
+                                           "Check connection again.")
+            return
+        self._select_port(self.eic_port, eic)
+        candidates = [p for p in all_ports if str(p.get("port") or p.get("device") or "") != eic]
+        likely = [p for p in candidates if p.get("likely")]
+        self._load_ports = likely or candidates
+        self._fill_ports(self.load_port, self._load_ports)
+        load = self._choose_port(self._load_ports, previous_load)
+        if not self._load_ports:
+            self.instrument_status.setText("No Maynuo load found. Check the USB cable and the port in Windows.")
+            return
+        if load is None:
+            self.instrument_status.setText(f"{len(self._load_ports)} possible load ports found. Pick the Maynuo load in its "
+                                           "list, then press Check connection again.")
+            return
+        self._select_port(self.load_port, load)
         self.instrument_status.setText("Checking both instruments (read only)...")
         self.controller.check_instruments(load, eic)
 
@@ -1235,7 +1251,7 @@ class PdiPage(QWidget):
             self.oem_serial.setFocus()
             return
         if not self._instruments_ok:
-            self.scan_status.setText("Check both instruments first (Start screen: Find EIC, Pair load, Check both).")
+            self.scan_status.setText("Check both instruments first (Start screen: Check connection).")
             return
         scan = session.scan(akasa, oem)
         confirm = False
@@ -1268,7 +1284,7 @@ class PdiPage(QWidget):
                        self.save_exit_button, self.end_button, self.recipe_button_scan):
             widget.setEnabled(not active)
         for widget in (self.start_session_button, self.resume_button, self.import_button, self.recipe_button,
-                       self.find_eic_button, self.pair_load_button, self.check_button, self.download_button):
+                       self.check_button, self.download_button):
             widget.setEnabled(not active)
         if not active and self.stack.currentIndex() == 0:
             self.signin.set_locked(False)

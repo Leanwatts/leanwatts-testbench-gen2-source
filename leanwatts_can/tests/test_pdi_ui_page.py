@@ -45,7 +45,7 @@ class PdiPageTests(unittest.TestCase):
         self.page.fetch_worklist = lambda ref: worklist_payload(ref, 5)
         self.page.signin.set_sign_in(SignIn(Operator("Asha", "LW-131", "password")))
         self.page.resize(1300, 900)
-        self.page._instruments_ok = True  # a passing Check both; one test covers the refusal without it
+        self.page._instruments_ok = True  # a passing Check connection; one test covers the refusal without it
 
     def tearDown(self):
         self.controller.dispose()
@@ -371,11 +371,9 @@ class PdiPageTests(unittest.TestCase):
         self.assertFalse(self.controller.busy)
 
     def test_instrument_panel_find_pair_and_check(self):
-        self.page._find_eic()
-        self.page._pair_load()
+        self.page._check_connection()
         self.assertEqual(self.page.eic_port.currentData(), "COM7")
         self.assertEqual(self.page.load_port.currentData(), "COM4")
-        self.page._check_both()
         self.assertTrue(wait_for(self.app, lambda: "Maynuo load: OK" in self.page.instrument_status.text()))
         self.assertEqual(self.service.checks, [("COM4", "COM7")])
         self.assertIn("EIC analyzer: OK", self.page.instrument_status.text())
@@ -386,28 +384,69 @@ class PdiPageTests(unittest.TestCase):
         self.page.akasa_serial.setText("25A712260001")
         self.page.oem_serial.setText("WO-S00479-1-001")
         self.page._start_attempt()
-        self.assertIn("Check both", self.page.scan_status.text())
+        self.assertIn("Check connection", self.page.scan_status.text())
         self.assertEqual(self.controller.session.calls, [])
-        self.page._find_eic()
-        self.page._pair_load()
-        self.page._check_both()
+        self.page._check_connection()
         self.assertTrue(wait_for(self.app, lambda: self.page._instruments_ok))
         self.page._start_attempt()
         self.assertTrue(wait_for(self.app, lambda: not self.controller.busy))
         self.assertEqual(len(self.controller.session.calls), 1)
 
     def test_changing_a_port_requires_a_new_check(self):
-        self.page._find_eic()
-        self.page._pair_load()
-        self.page._check_both()
+        self.page._check_connection()
         self.assertTrue(wait_for(self.app, lambda: self.page._instruments_ok))
-        self.page._pair_load()
+        self.page.load_port.addItem("COM9", "COM9")
+        self.page.load_port.setCurrentIndex(self.page.load_port.count() - 1)
         self.assertFalse(self.page._instruments_ok)
 
-    def test_check_refuses_same_port_and_missing_ports(self):
-        self.page._check_both()
-        self.assertIn("Find EIC", self.page.instrument_status.text())
+    def test_one_button_replaces_find_pair_and_check(self):
+        for name in ("find_eic_button", "pair_load_button"):
+            self.assertFalse(hasattr(self.page, name))
+        self.assertEqual(self.page.check_button.text(), "Check connection")
+
+    def test_no_eic_found_says_so_and_checks_nothing(self):
+        self.service.find_eic_ports = lambda: []
+        self.page._check_connection()
+        self.assertIn("No EIC analyzer found", self.page.instrument_status.text())
         self.assertEqual(self.service.checks, [])
+
+    def test_no_load_found_says_so_and_checks_nothing(self):
+        self.service.find_load_ports = lambda: []
+        self.page._check_connection()
+        self.assertIn("No Maynuo load found", self.page.instrument_status.text())
+        self.assertEqual(self.service.checks, [])
+
+    def test_several_eic_adapters_ask_the_operator_instead_of_guessing(self):
+        self.service.find_eic_ports = lambda: [{"port": "COM7", "description": "a"}, {"port": "COM8", "description": "b"}]
+        self.page._check_connection()
+        self.assertIn("Pick the analyzer", self.page.instrument_status.text())
+        self.assertEqual(self.service.checks, [])
+        self.page._select_port(self.page.eic_port, "COM8")
+        self.page._check_connection()  # the chosen analyzer is kept; the load is paired and the check runs
+        self.assertTrue(wait_for(self.app, lambda: self.service.checks == [("COM4", "COM8")]))
+
+    def test_the_load_is_never_paired_to_the_analyzers_port_and_likely_ports_come_first(self):
+        self.service.find_load_ports = lambda: [{"port": "COM7", "description": "same as analyzer"},
+                                                {"port": "COM5", "description": "other", "likely": False},
+                                                {"port": "COM4", "description": "CH340 1A86:55D3", "likely": True}]
+        self.page._check_connection()
+        self.assertEqual(self.page.load_port.currentData(), "COM4")
+        self.assertNotIn("COM7", [self.page.load_port.itemData(i) for i in range(self.page.load_port.count())])
+        self.assertTrue(wait_for(self.app, lambda: self.service.checks == [("COM4", "COM7")]))
+
+    def test_several_possible_loads_ask_the_operator(self):
+        self.service.find_load_ports = lambda: [{"port": "COM4", "description": "a"}, {"port": "COM5", "description": "b"}]
+        self.page._check_connection()
+        self.assertIn("Pick the Maynuo load", self.page.instrument_status.text())
+        self.assertEqual(self.service.checks, [])
+
+    def test_check_connection_is_disabled_while_a_run_is_active(self):
+        self.start_wo()
+        self.page.akasa_serial.setText("25A712260001")
+        self.page.oem_serial.setText("WO-S00479-1-001")
+        self.page._start_attempt()
+        self.assertFalse(self.page.check_button.isEnabled())
+        self.assertTrue(wait_for(self.app, lambda: not self.controller.busy))
 
     def test_recipe_dialog_saves_through_the_service_and_shows_range_errors(self):
         from leanwatts_can.pdi_page import RecipeDialog
