@@ -133,6 +133,14 @@ class PdiController(QObject):
         self.session = session
         return self.session
 
+    def switch_service(self, factory):
+        """Switch only between sessions. SQLite keeps the paused session in its original store."""
+        if self.busy or self.session is not None:
+            raise RuntimeError("Save and exit before switching PDI variants.")
+        if self._service is not None:
+            self._service.close()
+        self._service, self._service_error, self._service_factory = None, "", factory
+
     def pause_session(self):
         if self._busy or self.session is None:
             return

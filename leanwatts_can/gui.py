@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from PySide6.QtCore import QLockFile, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 from . import theme
 from .automation import AutomationSettings
@@ -220,7 +220,12 @@ class CalibrationWindow(QMainWindow):
             button.clicked.connect(lambda: self._select_workspace(key))
             return button
 
-        self.gen1_card = card("pdi", "Gen-1 PDI", "Inspect a work order or an individual charger with the Maynuo load and EIC analyzer.", "Open PDI")
+        self.gen1_card = card("pdi", "SKD/ SF chargers PDI", "Choose a customer and charger", "Open PDI")
+        self.pdi_variant = QComboBox(self.gen1_card)
+        self.pdi_variant.setAccessibleName("Customer and charger")
+        self.pdi_variant.addItem("AKASA · 57 V / 25 A", "akasa")
+        self.pdi_variant.addItem("BAXY/CE · Gen2 4855 LCD", "baxy")
+        self.gen1_card.layout().insertWidget(2, self.pdi_variant)
         self.gen2_card = card("eol", "Gen-2 EoL Calibration", "Calibrate chargers, run tests, program firmware and review reports.", "Open calibration")
         return home
 
@@ -234,8 +239,19 @@ class CalibrationWindow(QMainWindow):
                 self.tabs.setCurrentWidget(self.pdi_page if self.workspace == "pdi" else self.operator_page)
             QMessageBox.information(self, "Workflow in use", "Finish the active operation and close any open CAN device before switching.")
             return
+        if key == "pdi":
+            variant = self.pdi_variant.currentData()
+            if variant != self.pdi_page.variant:
+                if self.pdi_controller.busy or self.pdi_page.refresh_pending:
+                    QMessageBox.information(self, "Inspection in progress", "Wait until the current operation finishes.")
+                    return
+                if self.pdi_controller.session is not None:
+                    self.pdi_page._save_exit()
+                self.pdi_controller.switch_service(self._make_pdi_service)
+                self.pdi_page.fetch_pdi_results = self.fetch_pdi_results if variant == "akasa" else None
+                self.pdi_page.select_variant(variant)
         self.workspace = key
-        self.subtitle.setText({"home": "TESTBENCH", "pdi": "GEN-1 PDI", "eol": "GEN-2 EOL CALIBRATION"}[key])
+        self.subtitle.setText({"home": "TESTBENCH", "pdi": self.pdi_variant.currentText(), "eol": "GEN-2 EOL CALIBRATION"}[key])
         target = {"home": self.home_page, "pdi": self.pdi_page, "eol": self.operator_page}[key]
         self.tabs.setTabVisible(self.tabs.indexOf(target), True)
         self.tabs.setCurrentWidget(target)
@@ -355,6 +371,11 @@ class CalibrationWindow(QMainWindow):
         from PySide6.QtCore import QStandardPaths
         docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
         reports = (Path(docs) if docs else Path.home() / "Documents") / "Leanwatts" / "Gen-1 PDI" / "Reports"
+        if self.pdi_page.variant == "baxy":
+            from .pdi.variant import CanInspection
+            return CanInspection(self.data_dir / "pdi_baxy_4855", reports_dir=reports / "BAXY-CE-4855",
+                                 eic_factory=EicAnalyzer,
+                                 tool_version=VERSION, monitor_factory=self.legacy_page._monitor_factory)
         return PdiService(self.data_dir / "pdi", load_factory=MaynuoPdiLoad.for_port, reports_dir=reports,
                           eic_factory=EicAnalyzer, tool_version=VERSION)
 

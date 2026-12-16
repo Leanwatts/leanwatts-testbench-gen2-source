@@ -312,6 +312,8 @@ def _counts(latest):
 
 
 class PdiService:
+    variant = "akasa"
+
     def __init__(self, data_dir, *, load_factory, eic_factory, clock=time.time, tool_version="",
                  sleep=time.sleep, port_lister=None, station=None, reports_dir=None):
         self.data_dir = Path(data_dir)
@@ -468,6 +470,7 @@ class PdiService:
         if not s:
             raise ValueError("Session not found.")
         doc = exports.backup_dict(s, self.store.attempts(session_id), self.store.readings, _now_iso(self.clock))
+        doc["variant"] = self.variant
         Path(path).write_text(json.dumps(doc, indent=1, allow_nan=False), encoding="utf-8")
 
     def import_backup(self, path) -> str:
@@ -477,6 +480,8 @@ class PdiService:
         except (OSError, ValueError):
             raise ValueError("Choose a session JSON from this application.") from None
         sess, runs = exports.validate_backup(doc)
+        if doc.get("variant", "akasa") != self.variant:
+            raise ValueError("This backup belongs to another charger. Select its variant on Home.")
         have = self.store.session(sess["id"])
         if have:
             mine = {a["id"] for a in self.store.attempts(sess["id"])}
@@ -535,7 +540,8 @@ class PdiService:
             jobs = [(f"{base}_Full.csv", self.export_full_csv)]
             if self.store.session(session_id)["mode"] == "wo":
                 jobs.append((f"{base}_Range.csv", self.export_range_csv))
-            jobs.append((f"{base}_AKASA.xlsx", lambda sid, path: self.export_akasa_xlsx(sid, path, None)))
+            if self.variant == "akasa":
+                jobs.append((f"{base}_AKASA.xlsx", lambda sid, path: self.export_akasa_xlsx(sid, path, None)))
             for name, export in jobs:
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
                     temp = Path(handle.name)
@@ -548,6 +554,8 @@ class PdiService:
             self.report_error = f"Result saved in station history. Report export failed: {exc}"
 
     def export_akasa_xlsx(self, session_id, dest, dispatch_date):
+        if self.variant != "akasa":
+            raise ValueError("AKASA export is only available for AKASA sessions.")
         s, a = self._sess_atts(session_id)
         Path(dest).write_bytes(exports.akasa_workbook(s, a, dispatch_date, self._logo()))
 
@@ -567,6 +575,9 @@ class PdiService:
             return self._run_locked(sess, sc, cb, stop)
         finally:
             self._busy.release()
+
+    def make_cycle(self, oem, load, eic, recipe, **kwargs):
+        return PdiCycle(load, eic, recipe, **kwargs)
 
     def _run_locked(self, sess, sc, cb, stop):
         st = self.store
@@ -608,7 +619,7 @@ class PdiService:
                 err = f"Instrument error: {exc}"
             if not err:
                 simulation = bool(getattr(load, "simulation", False) or getattr(eic, "simulation", False))
-                cyc = PdiCycle(load, eic, recipe, clock=self.clock, sleep=self.sleep, stop=stop, on_reading=on_reading,
+                cyc = self.make_cycle(sc.oem_serial, load, eic, recipe, clock=self.clock, sleep=self.sleep, stop=stop, on_reading=on_reading,
                                on_phase=lambda n, s: safe(cb.on_phase, n, s),
                                on_prompt=lambda k, t: bool(safe(cb.on_prompt, k, t, default=False)),
                                on_log=lambda t: safe(cb.on_log, t))
@@ -633,6 +644,8 @@ class PdiService:
                   endpoint_confirmed=bool(outcome.event) and complete, simulation=simulation,
                   efficiency_pct=meas["efficiency_pct"], pf=pf, ac_consistent=det["pf_ok"] or meas["v55"] is None,
                   extra_reasons=[outcome.why] if outcome.why else [])
+        if self.variant != "akasa":
+            v = self.grade_can(recipe, meas, det, outcome, simulation)
         if outcome.event and not outcome.why:
             v.reasons.append(outcome.event)
         if outcome.status == "blocked":
@@ -646,7 +659,7 @@ class PdiService:
             sess._refresh()
         self.save_reports(sess.id)
         payload = None
-        if not simulation and sess.mode == "wo" and v.result in RESULT_TO_DASH:
+        if self.variant == "akasa" and not simulation and sess.mode == "wo" and v.result in RESULT_TO_DASH:
             payload = self._payload(sess, aid, sc, v, meas, det, recipe, started, finished, outcome, len(same) + 1, prev)
         return AttemptResult(v.result, v.reasons, v.warnings, meas, simulation, shutdown_verified, len(same) + 1, aid,
                              sc.akasa_serial, sc.oem_serial, det, payload)

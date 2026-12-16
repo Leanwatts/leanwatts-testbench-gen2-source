@@ -39,6 +39,29 @@ class PdiGuiTests(unittest.TestCase):
         tabs = self.window.tabs
         return [tabs.tabText(i) for i in range(tabs.count()) if tabs.isTabVisible(i)]
 
+    def test_variant_switch_pauses_and_preserves_each_station_history(self):
+        from leanwatts_can.tests.test_pdi_support import OP
+        w = self.window
+        w.gen1_card.click()
+        session = w.pdi_controller.open_session(mode="individual", operator=OP)
+        sid = w.pdi_controller.session.id
+        w.tabs.setCurrentWidget(w.home_page)
+        w.pdi_variant.setCurrentIndex(1)
+        w.gen1_card.click()
+        self.assertEqual(w.pdi_page.variant, "baxy")
+        self.assertEqual(w.pdi_controller.service.list_sessions(), [])
+        self.assertTrue(w.pdi_page.akasa_serial.isHidden())
+        w.pdi_recipes.refresh()
+        self.assertIn("4855", w.pdi_recipes.heading.text())
+        w.pdi_controller.open_session(mode="individual", operator=OP)
+        w.pdi_reports.refresh()
+        self.assertEqual(w.pdi_reports.formats.findData("akasa"), -1)
+        w.tabs.setCurrentWidget(w.home_page)
+        w.pdi_variant.setCurrentIndex(0)
+        w.gen1_card.click()
+        self.assertEqual(w.pdi_page.resume_combo.currentData(), sid)
+        self.assertFalse(w.pdi_controller.service.session_by_id(sid).ended)
+
     def test_pdi_and_firmware_are_in_separate_workflows(self):
         self.window.gen1_card.click()
         self.assertEqual(self.names(), ["Home", "PDI", "Recipes", "All Sessions Reports", "Settings"])
