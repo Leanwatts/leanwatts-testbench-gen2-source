@@ -32,8 +32,8 @@ def _stable_pf(samples):
 
 def summarise(rows: list, outcome, complete: bool) -> tuple:
     """Return (measurements dict as in contract A2, details dict). `complete` gates the cutoff value."""
-    a = [r for r in rows if r.get("stable") and r.get("step") == "CV 53 V"]
-    b = [r for r in rows if r.get("stable") and r.get("step") == "CV 55 V"]
+    a = [r for r in rows if r.get("stable") and r.get("point", 1 if r.get("step") == "CV 53 V" else 0) == 1]
+    b = [r for r in rows if r.get("stable") and r.get("point", 2 if r.get("step") == "CV 55 V" else 0) == 2]
     ok = [r["i"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("i"))]
     peak_a = round(max(ok), 3) if ok else None
     pw = [r["power"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("power"))]

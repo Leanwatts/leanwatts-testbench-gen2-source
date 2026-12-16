@@ -231,7 +231,11 @@ class EquivalenceTests(unittest.TestCase):
                 current[name] = golden_view(result)
         if os.environ.get("UPDATE_GOLDEN"):
             GOLDEN.write_text(json.dumps(current, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
-        expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+        from leanwatts_can.version import VERSION
+        # Only release stamps vary. Compare every other byte of the saved reports.
+        template = GOLDEN.read_text(encoding="utf-8")
+        expected = json.loads(template.replace("Gen2 1.2.11", "Gen2 " + VERSION)
+                              .replace('"version": "1.2.11"', '"version": "' + VERSION + '"'))
         for name in SCENARIOS:
             for key in expected[name]:
                 self.assertEqual(current[name][key], expected[name][key], f"{name}: {key}")

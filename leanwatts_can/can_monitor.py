@@ -144,7 +144,7 @@ class MonitorClient:
             if type(result.get("listen_only")) is not bool:
                 raise MonitorError("CAN bridge response mode is invalid.")
             if (action == "start" and result["listen_only"] != args["listen_only"]
-                    or action in ("send", "receive") and (result["state"] != self.state or result["listen_only"] != self.listen_only)
+                    or action in ("send", "receive", "station_request") and (result["state"] != self.state or result["listen_only"] != self.listen_only)
                     or action in ("open", "reset", "close") and result["listen_only"] is not True):
                 raise MonitorError("CAN bridge changed mode unexpectedly.")
             self.state, self.listen_only = result["state"], result["listen_only"]
@@ -197,6 +197,15 @@ class MonitorClient:
                 self._abort()
                 raise MonitorError("CAN bridge returned malformed receive data.")
             return result
+
+    def station_request(self, profile, volts, amps, stop):
+        with self._lock:
+            if self.state != "active":
+                raise MonitorError("Station CAN channel is inactive.")
+            result = self._request("station_request", profile=profile, mv=round(volts * 1000),
+                                   ma=round(amps * 1000), stop=stop)
+            if result.get("accepted") != 1:
+                raise MonitorError("Station transmission failed.")
 
     def send(self, frame):
         validated = validate_frame(frame)

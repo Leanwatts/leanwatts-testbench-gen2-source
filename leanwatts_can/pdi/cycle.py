@@ -53,6 +53,8 @@ class CycleOutcome:
 
 
 class PdiCycle:
+    first_v, second_v, max_a = 53, 55, 25.5
+
     def __init__(self, load, eic, recipe, *, clock: Callable[[], float], sleep: Callable[[float], None],
                  stop: Optional[threading.Event] = None, on_reading=None, on_phase=None, on_prompt=None,
                  on_log=None):
@@ -117,9 +119,9 @@ class PdiCycle:
         self.check(t["flags"] in (0, 32), "OCV: protection fault on the load")
         self.check(0 <= t["v"] <= 59, "OCV outside test window")
         prev = w[-1]["t"] if w else None
-        if t["v"] < 53 or (prev is not None and (t["t"] <= prev or t["t"] - prev > 2.5)):
+        if t["v"] < self.first_v or (prev is not None and (t["t"] <= prev or t["t"] - prev > 2.5)):
             w.clear()
-        if t["v"] < 53:
+        if t["v"] < self.first_v:
             return None
         w.append(t)
         if len(w) > r.count:
@@ -141,7 +143,7 @@ class PdiCycle:
             self.guard()
             t = self.measure("OCV (load OFF)")
             self.guard()
-            self.check(t["remote"] and t["mode"] == "CV" and abs(t["cv"] - 53) < 0.005, "OCV mode or setpoint changed")
+            self.check(t["remote"] and t["mode"] == "CV" and abs(t["cv"] - self.first_v) < 0.005, "OCV mode or setpoint changed")
             mean = self._ocv_sample(w, t)
             if mean is not None and self.clock() <= end:
                 self.out.ocv = round(mean, 3)
@@ -159,22 +161,22 @@ class PdiCycle:
         idle_unreg = p["flags"] == 32 and p["on"] == 0 and abs(p["i"]) < 0.05
         self.check(p["flags"] == 0 or idle_unreg, "Before ON: protection fault on the load")
         want_mode = "CV" if cv else "CC"
-        self.check(p["on"] == 0 and abs(p["i"]) < 0.05 and (53 if cv else 50) <= p["v"] <= 59 and p["mode"] == want_mode
-                   and abs((p["cv"] - 53) if cv else (p["cc"] - self.taper[0])) < 0.005 and p["remote"],
+        self.check(p["on"] == 0 and abs(p["i"]) < 0.05 and (self.first_v if cv else 50) <= p["v"] <= 59 and p["mode"] == want_mode
+                   and abs((p["cv"] - self.first_v) if cv else (p["cc"] - self.taper[0])) < 0.005 and p["remote"],
                    "Check voltage, mode and remote state")
         if cv:
             self.check(abs(p["v"] - self.out.ocv) <= r.band + 0.001, "OCV changed before input ON; retest")
         self.load.set_input(True)
         self.sleep(0.35)
-        live = self.measure("53 V start" if cv else f"{self.taper[0]:.1f} A start")
+        live = self.measure(f"{self.first_v:g} V start" if cv else f"{self.taper[0]:.1f} A start")
         self.check(live["on"] == 1, "Load did not turn ON")
         if not cv and live["flags"] == 32:
             self._cc_regulation(live, self.taper[0])
         else:
             self.check(live["flags"] == 0, "Input ON: protection or regulation fault")
-        self.check(live["mode"] == want_mode and abs((live["cv"] - 53) if cv else (live["cc"] - self.taper[0])) < 0.005,
+        self.check(live["mode"] == want_mode and abs((live["cv"] - self.first_v) if cv else (live["cc"] - self.taper[0])) < 0.005,
                    "Mode or target changed")
-        self.check((45 if cv else 50) <= live["v"] <= 59 and -0.05 <= live["i"] <= (25.5 if cv else 1.8),
+        self.check((45 if cv else 50) <= live["v"] <= 59 and -0.05 <= live["i"] <= (self.max_a if cv else 1.8),
                    f"Startup outside test window: {live['v']:.2f} V / {live['i']:.2f} A")
 
     # ------------------------------------------------------- paired reading
@@ -210,7 +212,7 @@ class PdiCycle:
                    f"{step}: {'protection fault' if f == 1 else f'UNREG not cleared after {waited:.0f} s'} · {m['v']:.3f} V / {m['i']:.3f} A")
         self.check(m["on"] and m["mode"] == ("CV" if cv else "CC")
                    and abs((m["cv"] if cv else m["cc"]) - v) < 0.005 and m["remote"], "Mode, input or setting changed")
-        self.check(m["v"] <= 59 and m["v"] >= 0 and m["i"] >= -0.05 and m["i"] <= (25.5 if cv else 1.8),
+        self.check(m["v"] <= 59 and m["v"] >= 0 and m["i"] >= -0.05 and m["i"] <= (self.max_a if cv else 1.8),
                    "Reading outside test window")
         if not cv and self._low_endpoint(m, v):
             m["low_endpoint"] = True
@@ -262,10 +264,10 @@ class PdiCycle:
 
     # ---------------------------------------------------------- CV windows
     @staticmethod
-    def cv_window(samples, t, v):
+    def cv_window(samples, t, v, maximum=25.5):
         t["stable"] = False
         prev = samples[-1]["t"] if samples else None
-        if not (t["flags"] == 0 and abs(t["v"] - v) <= 0.5 and 0 < t["i"] <= 25.5):
+        if not (t["flags"] == 0 and abs(t["v"] - v) <= 0.5 and 0 < t["i"] <= maximum):
             samples.clear()
             return {"ok": False}
         if samples and (t["t"] <= prev or t["t"] - prev > 2.5):
@@ -286,20 +288,20 @@ class PdiCycle:
         return {"ok": ok, "mean": mean, "spread": spread, "slope": slope}
 
     def _transition55(self):
-        self.load.live_cv(55)
+        self.load.live_cv(self.second_v)
         start = self.clock()
         for j in range(10):
             self.guard()
-            self.check(self.clock() - start < 5, "55 V transition timed out")
-            m = self.measure("53 to 55 V transition")
+            self.check(self.clock() - start < 5, f"{self.second_v:g} V transition timed out")
+            m = self.measure(f"{self.first_v:g} to {self.second_v:g} V transition")
             self.check(m["flags"] in (0, 32), "Transition: protection fault")
-            self.check(m["on"] == 1 and m["mode"] == "CV" and abs(m["cv"] - 55) < 0.005 and m["remote"], "55 V setup changed")
-            self.check(52.5 <= m["v"] <= 55.5 and -0.05 <= m["i"] <= 25.5,
+            self.check(m["on"] == 1 and m["mode"] == "CV" and abs(m["cv"] - self.second_v) < 0.005 and m["remote"], f"{self.second_v:g} V setup changed")
+            self.check(self.first_v - .5 <= m["v"] <= self.second_v + .5 and -0.05 <= m["i"] <= self.max_a,
                        f"Transition outside range: {m['v']:.3f} V / {m['i']:.3f} A")
-            if m["flags"] == 0 and abs(m["v"] - 55) <= 0.5:
+            if m["flags"] == 0 and abs(m["v"] - self.second_v) <= 0.5:
                 return
             if j == 9 or self.clock() - start >= 4.1:
-                raise CycleAbort(f"55 V did not settle: {m['v']:.3f} V")
+                raise CycleAbort(f"{self.second_v:g} V did not settle: {m['v']:.3f} V")
             self.sleep(0.25)
 
     # --------------------------------------------------------------- taper
@@ -373,12 +375,12 @@ class PdiCycle:
         self.eic_read()  # analyzer must answer before any load command
         o.touched = True
         self.guard()
-        self.log("Taking remote control of Maynuo and verifying CV 53 V with input OFF")
+        self.log(f"Taking remote control of Maynuo and verifying CV {self.first_v:g} V with input OFF")
         self.load.remote_enable()
         self.guard()
-        self.load.configure("CV", 53)
+        self.load.configure("CV", self.first_v)
         pre = self.measure("CV setup")
-        self.check(not pre["on"] and abs(pre["i"]) < 0.05 and pre["mode"] == "CV" and abs(pre["cv"] - 53) < 0.005
+        self.check(not pre["on"] and abs(pre["i"]) < 0.05 and pre["mode"] == "CV" and abs(pre["cv"] - self.first_v) < 0.005
                    and pre["remote"], "Setup mismatch")
         self.check(pre["v"] < 5, "Charger voltage present before prompt")
         self.log("Waiting for the operator to switch the charger on")
@@ -388,8 +390,8 @@ class PdiCycle:
         self.guard()
         self.until = self.clock() + 2 * r.timeout + 65 + len(self.taper) * (r.limit + 3)
         self._enable(True)
-        for k, v in enumerate((53, 55)):
-            name = f"cv{v}"
+        for k, v in enumerate((self.first_v, self.second_v)):
+            name = ("cv53", "cv55")[k]
             self.on_phase(name, "running")
             if k:
                 self._transition55()
@@ -399,7 +401,7 @@ class PdiCycle:
                 t = self.take(True, v)
                 self.check(t["v"] >= 45, "Low voltage during CV")
                 peak = max(peak, t["i"])
-                result = self.cv_window(stable, t, v)
+                result = self.cv_window(stable, t, v, self.max_a)
                 if result["ok"] and self.clock() <= end and (result["mean"] > r.peak_min or end - self.clock() <= 5):
                     break
                 self.sleep(PERIOD)
@@ -407,8 +409,13 @@ class PdiCycle:
                        f"No stable current at {v} V in 120 s; peak {peak:.2f} A")
             for q in stable:
                 q["stable"] = True
+                q["point"] = k + 1
                 q["accepted_mean"] = result["mean"]
             self.on_phase(name, "done")
+        self.finish_points()
+
+    def finish_points(self):
+        o, r = self.out, self.r
         self.on_phase("cutoff", "running")
         self.load.set_input(False)
         self.sleep(0.35)

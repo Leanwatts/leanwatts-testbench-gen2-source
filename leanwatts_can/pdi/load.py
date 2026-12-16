@@ -83,7 +83,7 @@ class MaynuoPdiLoad:
             lim = [struct.unpack(">f", self._m._registers(a, 2))[0] for a in (0x0A34, 0x0A36, 0x0A38)]
         except maynuo.MaynuoError as exc:
             raise LoadError(str(exc)) from exc
-        return lim[0] >= 25 and lim[1] >= 59 and lim[2] >= 1475
+        return all(math.isfinite(x) and x >= minimum for x, minimum in zip(lim, getattr(self, "required", (25, 59, 1475))))
 
     def remote_enable(self):
         self._wrap(self._m.enable_remote)

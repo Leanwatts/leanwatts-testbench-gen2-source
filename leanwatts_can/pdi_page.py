@@ -15,8 +15,8 @@ from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt, Signal
 import time
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QSizePolicy, QListWidget, QTabWidget, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QSizePolicy, QListWidget, QTabBar, QTabWidget, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -96,6 +96,7 @@ class RecipeDialog(QDialog):
     def __init__(self, service, parent=None):
         super().__init__(parent)
         self.service = service
+        self.fields = getattr(service, "fields", RECIPE_FIELDS)
         self.saved = None
         self.setWindowTitle("Test recipe")
         self.setMinimumWidth(460)
@@ -103,21 +104,47 @@ class RecipeDialog(QDialog):
         heading = QLabel("Test recipe")
         heading.setStyleSheet("font-size: 23px; font-weight: 600;")
         body.addWidget(heading)
-        body.addWidget(caption("Changes apply to future tests only. Each test keeps the recipe it ran with. "
-                               "The 53 V and 55 V set-points and the 0.1 A step are fixed."))
+        body.addWidget(caption(getattr(service, "description", "Changes apply to future tests only. Each test keeps the recipe it ran with. "
+                               "The 53 V and 55 V set-points and the 0.1 A step are fixed.")))
         current = service.recipe().to_dict()
         form = QFormLayout()
+        self.sections = getattr(service, "sections", ())
+        self.forms = {}
+        if self.sections:
+            self.tabs = QTabWidget()
+            body.addWidget(self.tabs)
+            for title, keys in self.sections:
+                panel = QWidget()
+                section = QFormLayout(panel)
+                self.tabs.addTab(panel, title)
+                for k in keys:
+                    self.forms[k] = section
+            self.import_button = QPushButton()
+            self.import_button.clicked.connect(self._install_station)
+            self.forms["index"].addRow(self.import_button)
+            self._station_status()
+            self.power = caption()
+            body.addWidget(self.power)
         self.spins = {}
-        for key, label, default, low, high, step in RECIPE_FIELDS:
+        for key, label, default, low, high, step in self.fields:
             spin = QDoubleSpinBox()
             spin.setDecimals(0 if key == "count" else 3 if step < 0.01 else 2 if step < 0.1 else 1 if step < 1 else 0)
             spin.setRange(low, high)
             spin.setSingleStep(step)
+            if key in getattr(service, "required_limits", ()):
+                spin.setSpecialValueText("Set before testing")
             spin.setValue(float(current.get(key, default)))
             spin.setToolTip(f"{low} to {high}; default {default}")
             self.spins[key] = spin
-            form.addRow(f"{label}  ({low} to {high})", spin)
-        body.addLayout(form)
+            self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
+        if self.sections:
+            for key in ("cv1", "cv2", "current"):
+                self.spins[key].valueChanged.connect(self._power_preview)
+            self._power_preview()
+            if any(not current.get(k) for k in service.required_limits):
+                self.tabs.setCurrentIndex(1)
+        else:
+            body.addLayout(form)
         self.error = QLabel("")
         self.error.setWordWrap(True)
         self.error.setStyleSheet(f"color: {theme.DANGER};")
@@ -130,12 +157,38 @@ class RecipeDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self._defaults)
         body.addWidget(buttons)
 
+    def _station_status(self):
+        from .pdi.station import Profile
+        try:
+            Profile.read()
+            self.import_button.setText("Local profile verified")
+            self.import_button.setEnabled(False)
+        except ValueError:
+            self.import_button.setText("Install local CAN profile…")
+
+    def _install_station(self):
+        from .pdi.station import Profile
+        code, ok = QInputDialog.getText(self, "This Windows account", "Paste approved station profile",
+                                        QLineEdit.EchoMode.Password)
+        if ok:
+            try:
+                Profile(code).install()
+                self._station_status()
+                self.error.clear()
+            except (ValueError, OSError) as exc:
+                self.error.setText(str(exc))
+
+    def _power_preview(self, *_):
+        a = self.spins["current"].value()
+        watts = [self.spins[key].value() * a for key in ("cv1", "cv2")]
+        self.power.setText(f"DC load at {a:g} A  ·  Point 1  {watts[0]:,.0f} W  ·  Point 2  {watts[1]:,.0f} W")
+
     def values(self):
         return {key: (int(round(spin.value())) if key == "count" else round(spin.value(), 6))
                 for key, spin in self.spins.items()}
 
     def _defaults(self):
-        for key, _label, default, *_ in RECIPE_FIELDS:
+        for key, _label, default, *_ in self.fields:
             self.spins[key].setValue(float(default))
 
     def _save(self):
@@ -143,6 +196,8 @@ class RecipeDialog(QDialog):
             self.saved = self.service.save_recipe(self.values())
         except ValueError as exc:
             self.error.setText(str(exc))
+            if self.sections:
+                self.tabs.setCurrentIndex(1)
             return
         self.accept()
 
@@ -155,7 +210,8 @@ class PdiRecipesPage(QWidget):
         self.page = page
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
-        header.addWidget(caption("AKASA 57 V / 25 A", large=True), 1)
+        self.heading = caption("AKASA 57 V / 25 A", large=True)
+        header.addWidget(self.heading, 1)
         self.edit = QPushButton("Edit recipe")
         self.edit.setObjectName("Primary")
         self.edit.clicked.connect(self._edit)
@@ -169,6 +225,17 @@ class PdiRecipesPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table, 1)
+        self.categories = QTabBar()
+        self.categories.setMaximumHeight(46)
+        layout.insertWidget(layout.indexOf(self.table), self.categories)
+        self.categories.hide()
+        self.categories.currentChanged.connect(self._filter_fields)
+
+    def _filter_fields(self, index):
+        sections = getattr(self, "_sections", ())
+        keys = sections[index][1] if 0 <= index < len(sections) else None
+        for row, (key, *_) in enumerate(getattr(self, "_fields", ())):
+            self.table.setRowHidden(row, keys is not None and key not in keys)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -182,10 +249,29 @@ class PdiRecipesPage(QWidget):
             self.table.clearContents()
             self.note.setText(controller.service_error)
             return
+        self.heading.setText(self.page.variant_title)
+        fields = getattr(service, "fields", RECIPE_FIELDS)
+        self._fields = fields
+        sections = getattr(service, "sections", ())
+        if sections != getattr(self, "_sections", ()):
+            self._sections = sections
+            self.categories.blockSignals(True)
+            while self.categories.count():
+                self.categories.removeTab(0)
+            for title, _ in sections:
+                self.categories.addTab(title)
+            self.categories.blockSignals(False)
+        self.categories.setVisible(bool(sections))
+        self.table.setRowCount(len(fields))
+        self._filter_fields(self.categories.currentIndex())
         values = service.recipe().to_dict()
         self.note.setText("OCV  →  CV 53 V  →  CV 55 V  →  CC taper in 0.1 A steps. Changes apply to future tests.")
-        for row, (key, label, default, low, high, _) in enumerate(RECIPE_FIELDS):
-            for column, value in enumerate((label, f"{values.get(key, default):g}", f"{low:g} – {high:g}")):
+        if self.page.variant == "baxy":
+            self.note.setText(service.description)
+        for row, (key, label, default, low, high, _) in enumerate(fields):
+            saved = values.get(key, default)
+            display = "Set before testing" if key in getattr(service, "required_limits", ()) and not saved else f"{saved:g}"
+            for column, value in enumerate((label, display, f"{low:g} – {high:g}")):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
     def _edit(self):
@@ -329,8 +415,9 @@ class PdiReportsPage(QWidget):
             return
         kind = "Simulation" if item.get("simulation") else "Inspection"
         self.summary.setText(f"{kind}  ·  {item.get('tested', 0)} units  ·  {item.get('attempts', 0)} attempts")
-        self.formats.addItem("Full results (.csv)", "full")
-        self.formats.addItem("AKASA PDI (.xlsx)", "akasa")
+        self.formats.addItem("LW PDI (.csv)" if self.page.variant == "baxy" else "Full results (.csv)", "full")
+        if self.page.variant == "akasa":
+            self.formats.addItem("AKASA PDI (.xlsx)", "akasa")
         if item.get("mode") == "wo":
             self.formats.addItem("Work-order range (.csv)", "range")
         self.formats.addItem("Backup with all attempts (.json)", "backup")
@@ -381,6 +468,8 @@ class PdiPage(QWidget):
         self._auto_timer.timeout.connect(self._download)
         self._worklist_loaded.connect(self._worklist_done)
         self._worklist_refreshed.connect(self._refresh_done)
+        self.variant = "akasa"
+        self.refresh_pending = False
         self._refresh_tried = None
         self._orders_loaded.connect(self._orders_done)
         self._load_ports = []
@@ -413,7 +502,8 @@ class PdiPage(QWidget):
         body.setContentsMargins(0, 10, 0, 0)
         body.setSpacing(10)
         header = QHBoxLayout()
-        header.addWidget(caption("PDI inspection", large=True))
+        self.inspection_heading = caption("PDI inspection · AKASA", large=True)
+        header.addWidget(self.inspection_heading)
         header.addStretch(1)
         self.signin = SignedInBar(client_provider)
         header.addWidget(self.signin, 2)
@@ -513,7 +603,7 @@ class PdiPage(QWidget):
 
         right = QVBoxLayout()
         right.setSpacing(10)
-        instruments = theme.Card("Instruments", "Charger off")
+        self.instruments = instruments = theme.Card("Instruments", "Charger off")
         form2 = QFormLayout()
         form2.setVerticalSpacing(10)
         self.load_port = QComboBox()
@@ -536,6 +626,9 @@ class PdiPage(QWidget):
                                          "The check only reads; the load input stays off.")
         instruments.body.addWidget(self.instrument_status)
         right.addWidget(instruments)
+        self.can_note = caption()
+        self.can_note.hide()
+        right.addWidget(self.can_note)
 
         history = theme.Card("Earlier sessions", "Saved on this station")
         pick_row = QHBoxLayout()
@@ -585,7 +678,7 @@ class PdiPage(QWidget):
         self.range_button.clicked.connect(self._edit_range)
         self.export_button = QPushButton("Export")
         self.export_menu = QMenu(self.export_button)
-        self.export_menu.addAction("AKASA Excel...", self._export_akasa)
+        self.akasa_action = self.export_menu.addAction("AKASA Excel...", self._export_akasa)
         self.export_menu.addAction("Full CSV...", lambda: self._export_full_csv())
         self.export_menu.addAction("Range CSV...", self._export_range_csv)
         self.export_menu.addAction("Save backup (JSON)...", self._save_backup)
@@ -782,6 +875,41 @@ class PdiPage(QWidget):
     def mode(self):
         return "wo" if self.mode_wo.isChecked() else "individual"
 
+    @property
+    def variant_title(self):
+        return "BAXY/CE · Gen2 4855 LCD" if self.variant == "baxy" else "AKASA 57 V / 25 A"
+
+    def select_variant(self, variant):
+        if self.controller.session is not None or self.controller.busy:
+            raise RuntimeError("Pause the current work order before changing variant.")
+        self.variant = variant
+        can = variant == "baxy"
+        self.reset_person_state()
+        self._refresh_tried = None
+        self._instruments_ok = False
+        self._set_mode("wo")
+        self.stack.setCurrentIndex(0)
+        self.table.setRowCount(0)
+        self.pending_list.clear()
+        self.resume_combo.clear()
+        self.log.clear()
+        self.inspection_heading.setText(self.variant_title)
+        self.akasa_label.setVisible(not can)
+        self.akasa_serial.setVisible(not can)
+        self.akasa_action.setVisible(not can)
+        self.table.setColumnHidden(1, can)
+        self.table.setColumnHidden(6, can)
+        for col, title in ((4, "Point 2 V"), (5, "Point 2 A")):
+            self.table.horizontalHeaderItem(col).setText(title if can else TABLE_COLUMNS[col])
+        self.instrument_status.setText("Check the Maynuo and EIC with charger off.")
+        self.can_note.setText("BAXY/CE · Automatic CAN check and shutdown. Serial verification is read-only.")
+        self.can_note.setVisible(can)
+        for key in PHASES:
+            self.phase_tiles[key].title.setText(PHASE_TITLES[key])
+        self._load_recipe()
+        self.refresh_start()
+        self._refresh_owner = None
+
     def _set_mode(self, mode):
         self.mode_wo.setChecked(mode == "wo")
         self.mode_individual.setChecked(mode != "wo")
@@ -790,6 +918,9 @@ class PdiPage(QWidget):
             widget.setVisible(wo)
         self.worklist_status.setVisible(wo)
         self._apply_range_state()
+        if self.variant == "baxy":
+            self.mode_note.setText("OEM serial required. LW PDI reports are saved locally for this variant.")
+            return
         self.mode_note.setText("Results are sent to the dashboard against the work order. The OEM serial is required for each unit."
                                if wo else "A separate history with no work order. Results stay on this station and are not sent to the dashboard.")
 
@@ -809,7 +940,7 @@ class PdiPage(QWidget):
         wo = session.mode == "wo"
         self.serial_tabs.setTabVisible(1, wo)
         self.serial_tabs.setCurrentIndex(0)
-        self.scan_status.setText("Scan OEM to start. If using an AKASA label, scan it first.")
+        self.scan_status.setText("Scan OEM for CAN verification." if self.variant == "baxy" else "Scan OEM to start. If using an AKASA label, scan it first.")
         self.session_title.setText(self._title(session))
         self._reset_result()
         self._reset_phases()
@@ -893,6 +1024,11 @@ class PdiPage(QWidget):
 
     def _stage_target(self, key):
         limits = self._recipe_limits
+        if self.variant == "baxy":
+            if key in ("v53", "v55") and key in limits:
+                return f"Target {limits[key]:g} V"
+            if key == "cutoff":
+                return "CAN stop and load OFF"
         if key == "ocv":
             return "Open circuit"
         if key == "v53":
@@ -913,6 +1049,10 @@ class PdiPage(QWidget):
             recipe = None
         self._recipe_limits = {"low": getattr(recipe, "low", None), "high": getattr(recipe, "high", None),
                                "peak_min": getattr(recipe, "peak_min", None)}
+        if self.variant == "baxy" and recipe is not None:
+            self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
+            for key, title in zip(PHASES, ("01  CAN + OCV", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Shutdown")):
+                self.phase_tiles[key].title.setText(title)
         self.trace.set_recipe(recipe)
 
     def _set_phase(self, key, state):
@@ -1172,7 +1312,8 @@ class PdiPage(QWidget):
         service = self.controller.service
         if service is None:
             return
-        RecipeDialog(service, self).exec()
+        if RecipeDialog(service, self).exec() == QDialog.DialogCode.Accepted:
+            self._load_recipe()
 
     def _start_session(self):
         self.start_error.clear()
@@ -1290,7 +1431,11 @@ class PdiPage(QWidget):
                     item.setForeground(theme.status_color(result))
                 if column == 2:
                     item.setText(str(value or values[1] or "—"))
-                    item.setToolTip(f"OEM {value or '—'}\nAKASA {values[1] or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
+                    if self.variant == "baxy":
+                        can = (row.get("details") or {}).get("can", {})
+                        item.setToolTip(f"OEM {value} · FW {can.get('firmware', '—')} · CAN {can.get('serial') or 'unverified'}")
+                    else:
+                        item.setToolTip(f"OEM {value or '—'}\nAKASA {values[1] or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
                 self.table.setItem(index, column, item)
         self._queue_status()
 
@@ -1320,6 +1465,10 @@ class PdiPage(QWidget):
         self._queue_status()
 
     def _queue_status(self):
+        if self.variant == "baxy":
+            self.send_status.setText("LW PDI · saved locally")
+            self.retry_button.hide()
+            return
         session = self.controller.session
         if session is None or session.mode != "wo":
             self.send_status.setText("")
@@ -1353,7 +1502,7 @@ class PdiPage(QWidget):
             self._start_attempt()
 
     def _start_attempt(self):
-        if self.controller.busy:
+        if self.controller.busy or self.refresh_pending:
             return
         session = self.controller.session
         akasa = self.akasa_serial.text().strip().upper()
@@ -1362,6 +1511,13 @@ class PdiPage(QWidget):
             self.scan_status.setText("Scan the OEM serial first.")
             self.oem_serial.setFocus()
             return
+        if self.variant == "baxy":
+            service = self.controller.service
+            try:
+                service.validate_run()
+            except ValueError as exc:
+                self.scan_status.setText(str(exc))
+                return
         if not self._instruments_ok:
             self.scan_status.setText("Check both instruments first (Start screen: Check connection).")
             return
@@ -1371,6 +1527,8 @@ class PdiPage(QWidget):
             # The session holds the list Ops gave when it started. A unit added since (the replacement for a written-off
             # charger) is not on it, so ask Ops again before telling the operator the serial is wrong.
             self._refresh_tried = (session.id, oem)
+            self.refresh_pending = True
+            self._refresh_owner = session
             self._refresh_worklist(session, akasa, oem)
             return
         confirm = False
@@ -1410,7 +1568,10 @@ class PdiPage(QWidget):
         self._pool.start(_FetchJob(work, deliver))
 
     def _refresh_done(self, worklist, akasa, oem, error):
+        self.refresh_pending = False
         session = self.controller.session
+        if session is not getattr(self, "_refresh_owner", session) or self.oem_serial.text().strip().upper() != oem:
+            return
         if self._closing or session is None:
             return
         if error or worklist is None:
@@ -1578,6 +1739,9 @@ class PdiPage(QWidget):
             lines.insert(0, "Shutdown was not verified. Switch the charger off and check the station before continuing.")
         if result.simulation:
             lines.append("Simulation: this run used fake instruments and is not a result.")
+        if self.variant == "baxy":
+            can = result.details.get("can", {})
+            lines.append(f"CAN · FW {can.get('firmware', '—')} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
         self.result_detail.setText("\n".join(str(item) for item in lines))
         self.result_detail.setToolTip(self.result_detail.text())
         self.reason_box.setStyleSheet(self._reason_css(key))
