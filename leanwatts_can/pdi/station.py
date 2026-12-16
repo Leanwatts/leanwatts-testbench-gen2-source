@@ -7,15 +7,15 @@ from threading import Thread, Event
 from time import monotonic
 
 from .cycle import PdiCycle, CycleAbort
+from ..can_monitor import MonitorClient
 
-# No production profile is enabled in this generic engine.
-PIN = None
+PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
 
 
 class Profile:
     def __init__(self, code):
         self.code = code.strip()
-        if not PIN or hashlib.sha256(self.code.encode()).hexdigest() != PIN:
+        if hashlib.sha256(self.code.encode()).hexdigest() != PIN:
             raise ValueError("Incorrect station profile. Import the approved profile in Recipes.")
         fields = self.code.split("-")
         self.ids = tuple(int(x, 16) for x in fields[1:5])
@@ -25,8 +25,6 @@ class Profile:
 
     @staticmethod
     def path():
-        if not PIN:
-            raise ValueError("No station profile provisioned.")
         return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Leanwatts" / "Protocols" / (PIN[:16] + ".lwp")
 
     @classmethod
@@ -131,7 +129,7 @@ class Session(Thread):
         bus = None
         active = False
         try:
-            bus = self.factory()
+            bus = self.factory() if self.factory else MonitorClient(timeout=.6)
             bus.open(index=r.index, channel=0)
             bus.start(bitrate=p.rate, listen_only=False)
             active = True

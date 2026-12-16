@@ -1,6 +1,6 @@
 """Build a small Gen2 update (BASE -> the version in leanwatts_can/version.py) from a verified full package.
 
-The immutable base full archive (any earlier Gen2 win64 ZIP) is the base. Only application files under leanwatts_can/
+The immutable base full archive (any earlier Gen2 win64 ZIP) is the base. Changes cover the x86 CAN bridge, application files under leanwatts_can/
 (no tests, no station data), VERSION.json and the install note change; the 1.1.11 launcher EXE
 and the bundled runtime are reused byte for byte. The delta installer is then built by the
 repository's own tools/build_gen2_delta.py (verified reconstruction of the complete target).
@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import zipfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -40,6 +41,11 @@ The EXE works by itself. Other versions, portable copies or modified installs
 require the full Setup. Station accounts, settings, recipes, edited test programs
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
+
+WHAT IS NEW IN 1.2.12
+- Select a charger on Home. Each variant has independent recipes, work orders, resume and reports.
+- Install the approved local station profile once per Windows account under Recipes > Edit recipe > CAN.
+- Set the approved limits before testing. Serial checks are read-only.
 
 WHAT IS NEW IN 1.2.11
 - Gen-1 PDI shift handover: when the next shift's operator resumes a session started by someone else, the bench now asks "Take it over as <you>?" instead of refusing. On yes, the handover is written into the session history with both names and the time. Tests already run stay under the operator who ran them; new ones are recorded under the new operator.
@@ -195,7 +201,7 @@ def assert_no_station_or_vendor(files):
         parts = lowered.split("/")
         if (lowered.startswith(("research/", "calibration_data/", "outbox/", "worklists/"))
                 or any(part in {"gdutility-official", "gd-linkutilityprogrammer", "firmware_images", "waveshare"} for part in parts)
-                or parts[-1] in forbidden_names):
+                or lowered.endswith(".lwp") or parts[-1] in forbidden_names):
             raise ValueError("Station or vendor content is excluded: " + name)
 
 
@@ -249,6 +255,15 @@ def main(argv=None):
         raise SystemExit(f"The update ({version}) must be newer than its base ({base_version}).")
     note, local_note = notes(base_version, version)
     exe_name = f"Leanwatts-Testbench-Gen2-Update-{base_version}-to-{version}.exe"
+    bridge = "vendor_can/CanReceiveBridge.exe"
+    if bridge not in files:
+        raise SystemExit("Full base package lacks the station CAN bridge")
+    with tempfile.TemporaryDirectory() as work:
+        binary = Path(work) / "CanReceiveBridge.exe"
+        subprocess.run([str(args.compiler), "/nologo", "/target:exe", "/platform:x86", "/optimize+",
+                        "/reference:System.Web.Extensions.dll", "/out:" + str(binary),
+                        str(root / "tools" / "CanReceiveBridge.cs")], check=True)
+        files[bridge] = binary.read_bytes()
     overlay = application_files(root)
     for name, data in overlay.items():
         files[name] = data
@@ -264,7 +279,7 @@ def main(argv=None):
         safe_name(name)
     manifest = {name: digest(data) for name, data in sorted(files.items())}
     changed = {name for name in set(baseline) | set(manifest) if baseline.get(name) != manifest.get(name)}
-    allowed = ({"VERSION.json", f"INSTALL-AND-UPDATE-GEN2-{base_version}.txt", f"INSTALL-AND-UPDATE-GEN2-{version}.txt"}
+    allowed = ({bridge, "VERSION.json", f"INSTALL-AND-UPDATE-GEN2-{base_version}.txt", f"INSTALL-AND-UPDATE-GEN2-{version}.txt"}
                | {n for n in changed if n.startswith("leanwatts_can/") and "/tests/" not in n})
     if not changed <= allowed:
         raise SystemExit("Unexpected release changes: " + repr(sorted(changed - allowed)))

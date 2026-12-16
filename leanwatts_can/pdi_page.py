@@ -15,8 +15,8 @@ from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt, Signal
 import time
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QSizePolicy, QListWidget, QTabWidget, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QSizePolicy, QListWidget, QTabBar, QTabWidget, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -108,17 +108,43 @@ class RecipeDialog(QDialog):
                                "The 53 V and 55 V set-points and the 0.1 A step are fixed.")))
         current = service.recipe().to_dict()
         form = QFormLayout()
+        self.sections = getattr(service, "sections", ())
+        self.forms = {}
+        if self.sections:
+            self.tabs = QTabWidget()
+            body.addWidget(self.tabs)
+            for title, keys in self.sections:
+                panel = QWidget()
+                section = QFormLayout(panel)
+                self.tabs.addTab(panel, title)
+                for k in keys:
+                    self.forms[k] = section
+            self.import_button = QPushButton()
+            self.import_button.clicked.connect(self._install_station)
+            self.forms["index"].addRow(self.import_button)
+            self._station_status()
+            self.power = caption()
+            body.addWidget(self.power)
         self.spins = {}
         for key, label, default, low, high, step in self.fields:
             spin = QDoubleSpinBox()
             spin.setDecimals(0 if key == "count" else 3 if step < 0.01 else 2 if step < 0.1 else 1 if step < 1 else 0)
             spin.setRange(low, high)
             spin.setSingleStep(step)
+            if key in getattr(service, "required_limits", ()):
+                spin.setSpecialValueText("Set before testing")
             spin.setValue(float(current.get(key, default)))
             spin.setToolTip(f"{low} to {high}; default {default}")
             self.spins[key] = spin
-            form.addRow(f"{label}  ({low} to {high})", spin)
-        body.addLayout(form)
+            self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
+        if self.sections:
+            for key in ("cv1", "cv2", "current"):
+                self.spins[key].valueChanged.connect(self._power_preview)
+            self._power_preview()
+            if any(not current.get(k) for k in service.required_limits):
+                self.tabs.setCurrentIndex(1)
+        else:
+            body.addLayout(form)
         self.error = QLabel("")
         self.error.setWordWrap(True)
         self.error.setStyleSheet(f"color: {theme.DANGER};")
@@ -130,6 +156,32 @@ class RecipeDialog(QDialog):
         buttons.rejected.connect(self.reject)
         buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self._defaults)
         body.addWidget(buttons)
+
+    def _station_status(self):
+        from .pdi.station import Profile
+        try:
+            Profile.read()
+            self.import_button.setText("Local profile verified")
+            self.import_button.setEnabled(False)
+        except ValueError:
+            self.import_button.setText("Install local CAN profile…")
+
+    def _install_station(self):
+        from .pdi.station import Profile
+        code, ok = QInputDialog.getText(self, "This Windows account", "Paste approved station profile",
+                                        QLineEdit.EchoMode.Password)
+        if ok:
+            try:
+                Profile(code).install()
+                self._station_status()
+                self.error.clear()
+            except (ValueError, OSError) as exc:
+                self.error.setText(str(exc))
+
+    def _power_preview(self, *_):
+        a = self.spins["current"].value()
+        watts = [self.spins[key].value() * a for key in ("cv1", "cv2")]
+        self.power.setText(f"DC load at {a:g} A  ·  Point 1  {watts[0]:,.0f} W  ·  Point 2  {watts[1]:,.0f} W")
 
     def values(self):
         return {key: (int(round(spin.value())) if key == "count" else round(spin.value(), 6))
@@ -144,6 +196,8 @@ class RecipeDialog(QDialog):
             self.saved = self.service.save_recipe(self.values())
         except ValueError as exc:
             self.error.setText(str(exc))
+            if self.sections:
+                self.tabs.setCurrentIndex(1)
             return
         self.accept()
 
@@ -171,6 +225,17 @@ class PdiRecipesPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table, 1)
+        self.categories = QTabBar()
+        self.categories.setMaximumHeight(46)
+        layout.insertWidget(layout.indexOf(self.table), self.categories)
+        self.categories.hide()
+        self.categories.currentChanged.connect(self._filter_fields)
+
+    def _filter_fields(self, index):
+        sections = getattr(self, "_sections", ())
+        keys = sections[index][1] if 0 <= index < len(sections) else None
+        for row, (key, *_) in enumerate(getattr(self, "_fields", ())):
+            self.table.setRowHidden(row, keys is not None and key not in keys)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -186,13 +251,27 @@ class PdiRecipesPage(QWidget):
             return
         self.heading.setText(self.page.variant_title)
         fields = getattr(service, "fields", RECIPE_FIELDS)
+        self._fields = fields
+        sections = getattr(service, "sections", ())
+        if sections != getattr(self, "_sections", ()):
+            self._sections = sections
+            self.categories.blockSignals(True)
+            while self.categories.count():
+                self.categories.removeTab(0)
+            for title, _ in sections:
+                self.categories.addTab(title)
+            self.categories.blockSignals(False)
+        self.categories.setVisible(bool(sections))
         self.table.setRowCount(len(fields))
+        self._filter_fields(self.categories.currentIndex())
         values = service.recipe().to_dict()
         self.note.setText("OCV  →  CV 53 V  →  CV 55 V  →  CC taper in 0.1 A steps. Changes apply to future tests.")
         if self.page.variant == "baxy":
             self.note.setText(service.description)
         for row, (key, label, default, low, high, _) in enumerate(fields):
-            for column, value in enumerate((label, f"{values.get(key, default):g}", f"{low:g} – {high:g}")):
+            saved = values.get(key, default)
+            display = "Set before testing" if key in getattr(service, "required_limits", ()) and not saved else f"{saved:g}"
+            for column, value in enumerate((label, display, f"{low:g} – {high:g}")):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
     def _edit(self):
@@ -819,8 +898,11 @@ class PdiPage(QWidget):
         self.akasa_serial.setVisible(not can)
         self.akasa_action.setVisible(not can)
         self.table.setColumnHidden(1, can)
+        self.table.setColumnHidden(6, can)
+        for col, title in ((4, "Point 2 V"), (5, "Point 2 A")):
+            self.table.horizontalHeaderItem(col).setText(title if can else TABLE_COLUMNS[col])
         self.instrument_status.setText("Check the Maynuo and EIC with charger off.")
-        self.can_note.setText("CAN 500 kbit/s · Start Test checks IDs, firmware and OEM serial before charging. Serial read only.")
+        self.can_note.setText("BAXY/CE · Automatic CAN check and shutdown. Serial verification is read-only.")
         self.can_note.setVisible(can)
         for key in PHASES:
             self.phase_tiles[key].title.setText(PHASE_TITLES[key])

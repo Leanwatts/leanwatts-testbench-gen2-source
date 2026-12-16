@@ -4,6 +4,9 @@ from pathlib import Path
 import json
 
 from . import exports
+from .. import maynuo
+from .station import Profile, StationCycle
+from .grading import Verdict
 from .load import MaynuoPdiLoad
 from .recipe import Recipe
 from .service import PdiService
@@ -51,13 +54,26 @@ class CanRecipe(Recipe):
         return r
 
 
+class StationLoad(MaynuoPdiLoad):
+    required = (55, 59, 3100)
+
+    @classmethod
+    def for_port(cls, port, **kw):
+        return cls(maynuo.MaynuoLoad(maynuo.SerialSettings(port=port), 59, 55, 3100), **kw)
+
+
 class CanInspection(PdiService):
     variant = "baxy"
     fields = FIELDS
-    description = "Session setup only. This build cannot run BAXY electrical tests."
+    sections = (("Test points", ("cv1", "cv2", "current", "timeout")),
+                ("Limits", ("request_v", "minimum", "maximum")),
+                ("CAN", ("firmware", "index")))
+    required_limits = ("request_v", "minimum")
+    description = "Local CAN profile required. Verify OEM and firmware, measure OCV and both CV points, then stop."
 
-    def __init__(self, data_dir, *, monitor_factory=None, load_factory=MaynuoPdiLoad.for_port, **kwargs):
+    def __init__(self, data_dir, *, monitor_factory=None, load_factory=StationLoad.for_port, **kwargs):
         super().__init__(data_dir, load_factory=load_factory, **kwargs)
+        self.monitor_factory = monitor_factory
 
     def recipe(self):
         row = self.store.db.execute("SELECT value FROM meta WHERE key='baxy'").fetchone()
@@ -69,7 +85,30 @@ class CanInspection(PdiService):
         return CanRecipe()
 
     def validate_run(self):
-        raise ValueError("This build supports BAXY session setup only. CAN verification is not installed.")
+        profile = Profile.read()
+        CanRecipe.parse(self.recipe().to_dict())
+        return profile
+
+    def make_cycle(self, oem, load, eic, recipe, **kwargs):
+        return StationCycle(load, eic, recipe, profile=self._profile, serial=oem,
+                            factory=self.monitor_factory, **kwargs)
+
+    def grade_can(self, recipe, meas, det, outcome, simulation):
+        info = det["can"] = getattr(outcome, "station", {})
+        det["endpoint"] = "CAN STOP" if info.get("stopped") else "UNVERIFIED"
+        det["cutoff_source"] = None
+        meas["max_power_w"] = max((q["power"] for q in outcome.rows if q.get("on") and q.get("power") is not None), default=None)
+        reasons = [outcome.why] if outcome.why else []
+        if not (outcome.off and outcome.local and info.get("stopped")):
+            reasons.append("Check charger stop, load OFF and local control")
+        if not info.get("verified"):
+            reasons.append("CAN identity unverified")
+        if outcome.status != "complete" or reasons:
+            return Verdict("SIMULATION" if simulation else "REVIEW", reasons)
+        for n, k in enumerate(("i53", "i55"), 1):
+            if det.get(k) is None or not recipe.minimum <= det[k] <= recipe.maximum:
+                reasons.append(f"Point {n} outside current limits")
+        return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons)
 
     def save_recipe(self, values):
         recipe = CanRecipe.parse({**self.recipe().to_dict(), **values})
@@ -77,7 +116,8 @@ class CanInspection(PdiService):
         return recipe
 
     def _run_locked(self, sess, sc, cb, stop):
-        self.validate_run()
+        self._profile = self.validate_run()
+        return super()._run_locked(sess, sc, cb, stop)
 
     def report_basename(self, session_id):
         return "LW_PDI_BAXY_4855_" + super().report_basename(session_id)

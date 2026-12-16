@@ -5,23 +5,10 @@ import unittest
 from unittest.mock import patch
 
 from leanwatts_can.pdi import station
-from leanwatts_can.pdi.recipe import Recipe
-from dataclasses import dataclass
+from leanwatts_can.pdi.variant import CanRecipe
 from leanwatts_can.tests.test_pdi_support import Bench
 
 CODE = "TEST-101-102-103-104-125000-50-1-4-0-2-3-2-4-0-1-2-3-2-20-2-0-1-1"
-
-
-@dataclass(frozen=True)
-class SyntheticRecipe(Recipe):
-    request_v: int = 58
-    minimum: int = 52
-    maximum: int = 55
-    current: int = 55
-    firmware: int = 7
-    index: int = 0
-    cv1: int = 53
-    cv2: int = 55
 
 
 class Bus:
@@ -58,7 +45,7 @@ class TestStation(unittest.TestCase):
         pin.start()
         self.addCleanup(pin.stop)
         self.p = station.Profile(CODE)
-        self.r = SyntheticRecipe()
+        self.r = CanRecipe.parse(dict(request_v=58, minimum=52, firmware=7))
         self.bus = Bus()
 
     def test_local_only(self):

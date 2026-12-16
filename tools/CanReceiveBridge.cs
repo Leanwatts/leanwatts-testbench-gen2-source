@@ -194,6 +194,36 @@ internal static class CanReceiveBridge
             } finally {Marshal.FreeHGlobal(memory);}
             var result=Result();result["frames"]=frames;result["dropped_malformed"]=malformed;return result;
         }
+        if(action=="station_request") {
+            if(!started || listenOnly)throw new InvalidOperationException("Active station channel required.");
+            string profile=Value(args,"profile") as string;
+            if(String.IsNullOrEmpty(profile) || profile.Length>512)throw new ArgumentException("Missing station profile.");
+            using(var sha=System.Security.Cryptography.SHA256.Create()) {
+                if(BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(profile))).Replace("-","").ToLowerInvariant()
+                   !="448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c")throw new ArgumentException("Unknown station profile.");
+            }
+            string[] p=profile.Split('-');
+            long mv=Integer(args,"mv",1,59000), ma=Integer(args,"ma",1,55000);
+            int scale=int.Parse(p[23]);
+            byte[] payload=new byte[8];
+            foreach(int field in new int[]{7,8}) {
+                int offset=int.Parse(p[field]);
+                long raw=(field==7?mv:ma)*scale;
+                if(raw%1000!=0)throw new ArgumentException("Invalid station resolution.");
+                raw/=1000;
+                payload[offset]=(byte)(raw>>8);payload[offset+1]=(byte)(raw&255);
+            }
+            payload[int.Parse(p[9])]=byte.Parse(p[Boolean(args,"stop")?11:10]);
+            IntPtr ptr=Marshal.AllocHGlobal(20);
+            try {
+                Marshal.Copy(new byte[20],0,ptr,20);
+                Marshal.WriteInt32(ptr,unchecked((int)(Convert.ToUInt32(p[1],16)|0x80000000u)));
+                Marshal.WriteByte(ptr,4,(byte)payload.Length);
+                Marshal.Copy(payload,0,IntPtr.Add(ptr,8),payload.Length);
+                if(transmitCan(channel,ptr,1)!=1)throw new InvalidOperationException("Station CAN transmission failed.");
+            } finally {Marshal.FreeHGlobal(ptr);}
+            var reply=Result();reply["accepted"]=1;return reply;
+        }
         if(action=="send") {
             if(listenOnly)throw new InvalidOperationException("Transmit is unavailable in listen-only mode.");
             var frame=Value(args,"frame") as Dictionary<string,object>;
