@@ -37,10 +37,17 @@ class FakeSession:
     def scan(self, akasa_serial, oem_serial=None):
         if self.mode == "wo" and not oem_serial:
             return ScanResult("oem_required", "Enter the OEM serial.", akasa_serial, None, 0)
+        listed = {item["serial"] for item in ((self.worklist or {}).get("serials") or [])}
+        if self.mode == "wo" and listed and oem_serial not in listed:
+            return ScanResult("oem_not_in_work_order", f"{oem_serial} is not a unit of {self.work_order}.", akasa_serial, oem_serial, 0)
         if akasa_serial in self.attempts:
             return ScanResult("retest_needs_confirm", f"{akasa_serial} was tested {self.attempts[akasa_serial]} time(s).",
                               akasa_serial, oem_serial, self.attempts[akasa_serial])
         return ScanResult("ok", "", akasa_serial, oem_serial, 0)
+
+    def adopt_worklist(self, worklist, oem=None):
+        self.worklist = worklist.to_dict() if hasattr(worklist, "to_dict") else worklist
+        return oem in {item["serial"] for item in self.worklist["serials"]}
 
     def start_attempt(self, akasa_serial, oem_serial, *, confirm_retest, callbacks, stop):
         self.calls.append((akasa_serial, oem_serial, confirm_retest))
@@ -129,7 +136,7 @@ class FakePdiService:
                  "created_at": "2026-12-15T10:00:00Z", "attempts": len(s.attempts), "tested": len(s.attempts)}
                 for s in self.sessions]
 
-    def open_session(self, *, mode, work_order, first, last, stage, operator, worklist):
+    def open_session(self, *, mode, work_order, first, last, operator, worklist, stage="pdi"):
         session = FakeSession(self, mode, work_order, first, last, stage, operator, worklist)
         self.sessions.append(session)
         return session

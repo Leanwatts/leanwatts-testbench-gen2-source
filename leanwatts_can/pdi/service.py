@@ -33,7 +33,10 @@ from .recipe import DEFAULTS, Recipe, validate
 from .store import Store
 from .summary import summarise
 
-STAGES = ("pre_potting", "post_potting")
+# One PDI, not two potting stages (2026-12-16). "pdi" is what every new session carries; the two old values stay
+# accepted so a session saved by an earlier version still opens, resumes and exports.
+DEFAULT_STAGE = "pdi"
+STAGES = ("pdi", "pre_potting", "post_potting")
 RESULT_TO_DASH = {"PASS": "pass", "FAIL": "fail", "REVIEW": "review"}
 
 
@@ -152,6 +155,30 @@ class PdiSession:
                    "to": {"first": a, "last": b}})
         self._svc.store.update_session(self.id, range_first=a, range_last=b, changes=ch)
         self._refresh()
+
+    def adopt_worklist(self, worklist, oem=None):
+        """Take Ops' newer serial list into this session (units added after it started, such as the replacement for a
+        written-off charger). The range grows to take in `oem`, the unit being scanned, when the new list holds it;
+        nothing already tested can leave the range. Returns True when `oem` is on the new list."""
+        if self.ended:
+            raise ValueError("The session is closed.")
+        if hasattr(worklist, "to_dict"):
+            worklist = worklist.to_dict()
+        fields = {"worklist": worklist}
+        known = sr.worklist_serials(worklist)
+        found = bool(oem) and known is not None and sr.normalise(oem) in known
+        if found and self.mode == "wo" and self.range:
+            n = sr.position({"oem": sr.normalise(oem), "serial": ""}, worklist)
+            lo, hi = self.range
+            if n is not None and not lo <= n <= hi:
+                new = (min(lo, n), max(hi, n))
+                ch = list(self._row.get("changes") or [])
+                ch.append({"at": _now_iso(self._svc.clock), "from": {"first": lo, "last": hi},
+                           "to": {"first": new[0], "last": new[1]}, "why": f"{oem} added on Ops after the session started"})
+                fields.update(range_first=new[0], range_last=new[1], changes=ch)
+        self._svc.store.update_session(self.id, **fields)
+        self._refresh()
+        return found
 
     # ---- scanning
     def _seed(self):
@@ -369,11 +396,11 @@ class PdiService:
                         "tested": len(latest), "simulation": s["simulation"]})
         return out
 
-    def open_session(self, *, mode, work_order=None, first=None, last=None, stage, operator: Operator, worklist=None) -> PdiSession:
+    def open_session(self, *, mode, work_order=None, first=None, last=None, stage=DEFAULT_STAGE, operator: Operator, worklist=None) -> PdiSession:
         if mode not in ("wo", "individual"):
             raise ValueError("Choose Work order or Individual test.")
         if stage not in STAGES:
-            raise ValueError("Choose pre-potting or post-potting.")
+            raise ValueError("Unknown PDI stage.")
         if not operator or not operator.name:
             raise ValueError("Sign in an operator first.")
         rf = rl = None
@@ -383,9 +410,9 @@ class PdiService:
             if not wo:
                 raise ValueError("Enter the work order.")
             rf, rl = sr.validate_range(first, last)
-            existing = self.store.open_wo_session(wo, stage)
+            existing = self.store.open_wo_session(wo)
             if existing:
-                raise ValueError(f"A session for {wo} ({stage.replace('_', '-')}) is already open. Resume it.")
+                raise ValueError(f"A session for {wo} is already open. Resume it.")
         sid = self._unique_id()
         if hasattr(worklist, "to_dict"):
             worklist = worklist.to_dict()
@@ -441,7 +468,7 @@ class PdiService:
             if {r["id"] for r in runs} <= mine:
                 return sess["id"]
             raise ValueError("Session already present with different attempts. Open the existing session.")
-        if sess["mode"] == "wo" and not sess.get("ended_at") and self.store.open_wo_session(sess["work_order"], sess["stage"]):
+        if sess["mode"] == "wo" and not sess.get("ended_at") and self.store.open_wo_session(sess["work_order"]):
             raise ValueError("Session already present. Open the existing session.")
         for r in runs:
             r.setdefault("status", "done")

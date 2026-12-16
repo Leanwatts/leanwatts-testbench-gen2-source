@@ -1,6 +1,6 @@
 """Release identity shared by the application, updater and new reports."""
 PRODUCT = "Leanwatts Testbench Gen2"
-VERSION = "1.2.9"
+VERSION = "1.2.10"
 APPLICATION_ID = "leanwatts-testbench-gen2"
-RELEASE_DATE = "2026-12-15"
+RELEASE_DATE = "2026-12-16"
 

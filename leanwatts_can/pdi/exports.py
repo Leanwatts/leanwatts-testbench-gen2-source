@@ -302,7 +302,7 @@ def validate_backup(doc) -> tuple:
         raise ValueError(bad)
     s = doc["session"]
     if not isinstance(s.get("id"), str) or not s["id"] or s.get("mode") not in ("wo", "single", "individual") \
-            or s.get("stage") not in ("pre_potting", "post_potting") or not isinstance(s.get("runs"), list) \
+            or s.get("stage") not in ("pdi", "pre_potting", "post_potting") or not isinstance(s.get("runs"), list) \
             or not isinstance(s.get("operator"), dict):
         raise ValueError(bad)
     if s["mode"] == "wo":

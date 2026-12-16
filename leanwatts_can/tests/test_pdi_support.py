@@ -56,7 +56,7 @@ class Bench:
         return Callbacks(**kw)
 
     def session(self, **kw):
-        args = dict(mode="wo", work_order="WO-S00479-1", first=1, last=100, stage="pre_potting", operator=OP,
+        args = dict(mode="wo", work_order="WO-S00479-1", first=1, last=100, operator=OP,
                     worklist=WORKLIST)
         args.update(kw)
         return self.svc.open_session(**args)
