@@ -128,6 +128,21 @@ class PdiSession:
         self._svc.store.update_session(self.id, operator=op.to_dict())
         self._row["operator"] = op.to_dict()
 
+    def take_over(self, op: Operator):
+        """Shift handover: another operator carries on this session. The change is written into the session history with
+        both names; attempts already run keep the operator who ran them, new ones carry `op`."""
+        if self.ended:
+            raise ValueError("The session is closed.")
+        before = self.operator
+        if (before.employee_id or None) == (op.employee_id or None) and before.name == op.name:
+            return
+        ch = list(self._row.get("changes") or [])
+        ch.append({"at": _now_iso(self._svc.clock),
+                   "handover": {"from": {"name": before.name, "employee_id": before.employee_id},
+                                "to": {"name": op.name, "employee_id": op.employee_id}}})
+        self._svc.store.update_session(self.id, operator=op.to_dict(), changes=ch)
+        self._refresh()
+
     @property
     def range(self):
         r = self._row

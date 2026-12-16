@@ -43,6 +43,15 @@ def pdi_client_result_id(payload):
     return str(uuid.UUID(hex=hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]))
 
 
+class HandoverNeeded(ValueError):
+    """The session was started by another operator; resuming it is a shift handover the operator must confirm."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        name = getattr(owner, "name", "") or "someone else"
+        super().__init__(f"Started by {name}. Confirm the handover to carry on this session as yourself.")
+
+
 class PdiController(QObject):
     active_changed = Signal(bool)
     phase = Signal(str, str)
@@ -107,7 +116,7 @@ class PdiController(QObject):
         self.session = service.open_session(**kwargs)
         return self.session
 
-    def resume_session(self, session_id):
+    def resume_session(self, session_id, take_over=False):
         if self._busy:
             raise ValueError("Wait for the running test to finish.")
         service = self.service
@@ -116,8 +125,11 @@ class PdiController(QObject):
         session = service.resume_session(session_id)
         owner = getattr(session, "operator", None)
         if self.operator is not None and owner is not None and (owner.employee_id or None) != (self.operator.employee_id or None):
-            # never overwrite the session's operator: it stays with the person who started it
-            raise ValueError(f"Started by {owner.name or 'someone else'}; that person must end it, or sign in as them.")
+            # A session is never taken silently: the next operator confirms the handover, which is then recorded with
+            # both names. Attempts already run keep the operator who ran them.
+            if not take_over:
+                raise HandoverNeeded(owner)
+            session.take_over(self.operator)
         self.session = session
         return self.session
 

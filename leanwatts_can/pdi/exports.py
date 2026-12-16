@@ -241,6 +241,9 @@ def full_csv(session: dict, attempts: list) -> str:
     for i, a in enumerate(latest_per_serial(attempts), 1):
         m, d = a.get("measurements") or {}, a.get("details") or {}
         rec = a.get("recipe") or {}
+        # Each row names the operator who ran that attempt (a session can change hands between shifts).
+        ao = a.get("operator") if isinstance(a.get("operator"), dict) and a["operator"].get("name") else op
+        opname = ao.get("name", "") + (f" ({ao['employee_id']})" if ao.get("employee_id") else "")
         rng = (sr.pad(session["range_first"]), sr.pad(session["range_last"])) if session.get("range_first") is not None else ("", "")
         out.append([session.get("work_order") or "", session["stage"], opname, session["id"], a["serial"], a.get("oem") or "", i,
                     a.get("result"), m.get("ocv_v"), m.get("cutoff_v"), d.get("i53"), d.get("i55"), m.get("efficiency_pct"),

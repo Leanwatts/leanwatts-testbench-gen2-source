@@ -45,6 +45,10 @@ class FakeSession:
                               akasa_serial, oem_serial, self.attempts[akasa_serial])
         return ScanResult("ok", "", akasa_serial, oem_serial, 0)
 
+    def take_over(self, operator):
+        self.handed_over_to = operator
+        self.operator = operator
+
     def adopt_worklist(self, worklist, oem=None):
         self.worklist = worklist.to_dict() if hasattr(worklist, "to_dict") else worklist
         return oem in {item["serial"] for item in self.worklist["serials"]}

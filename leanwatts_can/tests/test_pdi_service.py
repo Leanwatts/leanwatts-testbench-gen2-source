@@ -47,6 +47,27 @@ class SessionTests(PdiTestCase):
         b.session()  # after it is closed, a new one may open
         self.assertEqual(len(b.svc.list_sessions()), 2)
 
+    def test_shift_handover_is_recorded_and_each_attempt_keeps_its_own_operator(self):
+        b = self.bench()
+        s = b.session()
+        b.run(s, "", OEM)  # run under the first operator
+        s.take_over(Operator("Meena", "LW-200", "password"))
+        self.assertEqual((s.operator.name, s.operator.employee_id), ("Meena", "LW-200"))
+        hand = [c for c in s._row["changes"] if c.get("handover")]
+        self.assertEqual(len(hand), 1)
+        self.assertEqual((hand[0]["handover"]["from"]["employee_id"], hand[0]["handover"]["to"]["employee_id"]), ("LW-131", "LW-200"))
+        b.run(s, "", serial(2)[1])  # run under the second
+        s.take_over(Operator("Meena", "LW-200", "password"))  # the same person again is not a handover
+        self.assertEqual(len([c for c in s._row["changes"] if c.get("handover")]), 1)
+        by = {a["oem"]: (a["operator"]["employee_id"]) for a in s.attempts()}
+        self.assertEqual(by, {OEM: "LW-131", serial(2)[1]: "LW-200"})
+        import csv, io
+        from leanwatts_can.pdi import exports
+        rows = list(csv.DictReader(io.StringIO(exports.full_csv(s._row, s.attempts()))))
+        names = {r["OEM"]: r["Operator"] for r in rows}
+        self.assertIn("LW-131", names[OEM])
+        self.assertIn("LW-200", names[serial(2)[1]])
+
     def test_old_potting_stage_sessions_still_open_and_block_a_second_one(self):
         b = self.bench()
         s = b.session(stage="post_potting")  # what an earlier version saved

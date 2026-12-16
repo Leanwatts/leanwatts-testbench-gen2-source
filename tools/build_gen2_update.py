@@ -41,6 +41,10 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.11
+- Gen-1 PDI shift handover: when the next shift's operator resumes a session started by someone else, the bench now asks "Take it over as <you>?" instead of refusing. On yes, the handover is written into the session history with both names and the time. Tests already run stay under the operator who ran them; new ones are recorded under the new operator.
+- The full CSV export now names the operator who ran each test, not just the session's current operator.
+
 WHAT IS NEW IN 1.2.10
 - Gen-1 PDI: the Pre-potting / Post-potting choice is gone. A work order has one PDI session, and results go to Ops as a single "PDI" stage. Sessions saved by an earlier version still open, resume and export.
 - Gen-1 PDI: a charger added on Ops after a session started (for example the replacement for a written-off unit, WO-S00471-1-301) is no longer refused as "not a unit of the work order". The bench asks Ops for the latest serial list, takes the new unit in and widens the range to include it, then carries on with the test.
