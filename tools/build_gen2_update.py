@@ -41,6 +41,14 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.6
+- PDI Instruments: one "Check connection" button replaces Find EIC, Pair load and Check both. It finds the
+  analyzer and the Maynuo load, fills both port lists, and runs the read-only check. If it finds several
+  candidates it asks you to pick one instead of guessing. The load input stays OFF.
+- Gen-1 PDI (pull request 16): inspections keyed by OEM serial, operator view split, session reports archived,
+  power factor calculated from the analyzer's measured watts and RMS readings, VA/|W| shown as a diagnostic
+  when the analyzer's power is inconsistent, OEM-only history export.
+
 WHAT IS NEW IN 1.2.5
 - Updates, GitHub sign-in and the Ops connection now also trust four bundled public root certificates
   (USERTrust ECC/RSA, ISRG X1/X2) in addition to the Windows certificate store. This fixes "HTTPS

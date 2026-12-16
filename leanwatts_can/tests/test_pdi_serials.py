@@ -53,7 +53,7 @@ class ScanTests(PdiTestCase):
     def test_out_of_range_and_bad_format(self):
         self.assertEqual(self.s.scan("25A712260101SB50AL", OEM).status, "out_of_range")
         self.assertEqual(self.s.scan("HELLO", OEM).status, "wrong_prefix")
-        self.assertEqual(self.s.scan("", OEM).status, "wrong_prefix")
+        self.assertEqual(self.s.scan("", OEM).status, "ok")
         self.assertEqual(self.s.scan("0001", OEM).status, "wrong_prefix")
 
     def test_prefix_and_suffix_set_by_first_attempt(self):
@@ -66,10 +66,11 @@ class ScanTests(PdiTestCase):
         s = self.b.session(work_order="WO-S00480-1", worklist=None)
         self.assertEqual(s.scan("25A712260001", "ANY").status, "ok")
 
-    def test_individual_mode_needs_no_range_or_oem(self):
+    def test_individual_mode_needs_only_oem(self):
         s = self.b.session(mode="individual", work_order=None, first=None, last=None)
         self.assertIsNone(s.range)
-        self.assertEqual(s.scan("whatever-1").status, "ok")
+        self.assertEqual(s.scan("whatever-1").status, "oem_required")
+        self.assertEqual(s.scan("", "OEM-1").status, "ok")
 
     def test_retest_needs_confirm_and_blocks_without(self):
         self.b.run(self.s)

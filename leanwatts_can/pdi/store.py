@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS attempts(
   simulation INTEGER NOT NULL DEFAULT 0, shutdown_verified INTEGER NOT NULL DEFAULT 0,
   interrupted INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL, finished_at TEXT, operator TEXT);
 CREATE INDEX IF NOT EXISTS attempts_session ON attempts(session_id, seq);
+CREATE INDEX IF NOT EXISTS attempts_oem ON attempts(oem,seq);
 CREATE INDEX IF NOT EXISTS attempts_serial ON attempts(serial);
 CREATE TABLE IF NOT EXISTS readings(
   attempt_id TEXT NOT NULL REFERENCES attempts(id), idx INTEGER NOT NULL, data TEXT NOT NULL,
@@ -139,6 +140,11 @@ class Store:
     def attempts(self, sid):
         with self._lock:
             return [self._arow(r) for r in self.db.execute("SELECT * FROM attempts WHERE session_id=? ORDER BY seq", (sid,))]
+
+    def last_for_oem(self, oem):
+        with self._lock:
+            row = self.db.execute("SELECT * FROM attempts WHERE oem=? ORDER BY seq DESC LIMIT 1", (oem,)).fetchone()
+            return self._arow(row) if row else None
 
     def last_for_serial(self, serial):
         """Latest attempt for a full serial in any session on this PC (cross-station detection is unavailable)."""

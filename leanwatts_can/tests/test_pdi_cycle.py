@@ -237,10 +237,18 @@ class CycleTests(PdiTestCase):
         self.assertEqual(r.result, "PASS")
         self.assertTrue(any("Efficiency" in w for w in r.warnings), r.warnings)
 
-    def test_negative_pf_is_kept_signed_and_warned(self):
+    def test_true_pf_uses_watts_and_rejects_bad_inputs(self):
+        from leanwatts_can.pdi.summary import power_factor
+        self.assertAlmostEqual(power_factor(230, 10, 2070), 0.9)
+        self.assertIsNone(power_factor(230, 0, 100))
+        self.assertIsNone(power_factor(230, 10, 2400))
+        self.assertIsNone(power_factor(230, 10, None))
+
+    def test_negative_register_warns_but_positive_watts_give_positive_pf(self):
         _, _, r = self.go(eic_kw={"pf_sign": -1})
         self.assertEqual(r.result, "PASS")
-        self.assertLess(r.measurements["v55"]["pf"], 0)
+        for point in ("v53", "v55"):
+            self.assertAlmostEqual(r.measurements[point]["pf"], 0.99)
         self.assertTrue(any("power factor" in w for w in r.warnings), r.warnings)
         self.assertFalse(r.measurements["efficiency_validated"])
 
@@ -257,7 +265,7 @@ class CycleTests(PdiTestCase):
     def test_individual_mode_has_no_dashboard_payload(self):
         b = self.bench()
         s = b.session(mode="individual", work_order=None, first=None, last=None)
-        r = b.run(s, oem=None)
+        r = b.run(s, serial="", oem="OEM-1")
         self.assertEqual(r.result, "PASS")
         self.assertIsNone(r.to_dashboard_payload())
 
