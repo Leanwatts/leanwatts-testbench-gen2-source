@@ -5,6 +5,8 @@ import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from leanwatts_can import theme
@@ -192,6 +194,73 @@ class SignInTests(unittest.TestCase):
         bar.button.click()
         self.assertIsNone(bar.operator)
 
+
+
+class EnterKeyTests(unittest.TestCase):
+    """Enter in the password box signs in once and never presses another button (reported 17 Dec 2026:
+    Enter closed the window). The real app answers on a background thread, so the boxes and buttons
+    are disabled when the key reaches the dialog; these tests answer later, the same way."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make(self, dialog_class=OperatorSignInDialog):
+        self.pending = []
+        dialog = dialog_class(lambda: FakeClient({"person": {"name": "Asha Rao", "employee_id": "LW-131"}, "method": "password"}),
+                              None, submit=lambda work, deliver: self.pending.append((work, deliver)))
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        dialog.activateWindow()
+        QTest.qWaitForWindowActive(dialog)  # focus moves between buttons only in an active window
+        dialog.employee.setText("LW-131")
+        dialog.password.setText("secret")
+        dialog.password.setFocus()
+        return dialog
+
+    def test_enter_in_the_password_box_signs_in_once_and_keeps_the_window_open(self):
+        dialog = self.make()
+        QTest.keyClick(dialog.password, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.result(), 0)
+        self.assertEqual(len(self.pending), 1)
+
+    def test_the_keypad_enter_key_behaves_the_same(self):
+        dialog = self.make()
+        QTest.keyClick(dialog.password, Qt.Key.Key_Enter)
+        self.app.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(len(self.pending), 1)
+
+    def test_enter_in_the_employee_box_moves_to_the_password_and_does_not_sign_in(self):
+        dialog = self.make()
+        dialog.password.clear()
+        dialog.employee.setFocus()
+        QTest.keyClick(dialog.employee, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(self.pending, [])
+        self.assertTrue(dialog.password.hasFocus())
+
+    def test_enter_never_presses_close_google_or_the_other_buttons(self):
+        dialog = self.make()
+        for button in (dialog.close_button, dialog.google_button, dialog.sign_in_button):
+            self.assertFalse(button.autoDefault())
+        before = len(self.pending)
+        QTest.keyClick(dialog.close_button, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(len(self.pending), before)
+
+    def test_the_answer_arriving_after_enter_still_signs_in(self):
+        dialog = self.make()
+        QTest.keyClick(dialog.password, Qt.Key.Key_Return)
+        work, deliver = self.pending[0]
+        deliver(work(), None)
+        self.app.processEvents()
+        self.assertEqual(dialog.result(), 1)
+        self.assertEqual(dialog.sign_in.operator.employee_id, "LW-131")
 
 
 if __name__ == "__main__":
