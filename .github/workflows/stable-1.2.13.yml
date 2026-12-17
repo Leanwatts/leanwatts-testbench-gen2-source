@@ -1,0 +1,55 @@
+name: Publish verified 1.2.13
+# Promotes the 1.2.13 pre-release to Latest: re-publishes the SAME files, checked against
+# pinned SHA-256 values, under the tag v1.2.13. Fails before publishing if anything differs.
+on:
+  push:
+    branches: [build/publish-1.2.13]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the starting state
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.12
+          test "$(gh api repos/$GH_REPO/releases/tags/v1.2.13-rc.1 --jq .prerelease)" = true
+          test "$(gh api repos/$GH_REPO/releases/tags/v1.2.13-rc.1 --jq .target_commitish)" = 019864c44fc7ddc875cdb6689cfaa88425fd90fe
+      - name: Download the pre-release files and verify each SHA-256
+        run: |
+          set -euo pipefail
+          mkdir stage && cd stage
+          gh release download v1.2.13-rc.1 --repo "$GH_REPO"
+          cat > hashes <<'HASHES'
+          1eee79384bdbdad24ba5cf27b9aba72ad6110f069460133c1378c476690d8164  build-summary.json
+          cda2d97e68fe55cfe4b14101c357c2409ee089bf571701dd906221da939e1908  Leanwatts-Testbench-Gen2-Setup-1.2.13.exe
+          4da946a17a5a61602c075d81c098f8fe890c9f286b364c78f920127187b4e0b5  Leanwatts-Testbench-Gen2-Setup-1.2.13.exe.sha256
+          1643d629d0f99d15f4e9b74713d79d8b3154eb5c1e48cad8b82c699fff95d707  Leanwatts-Testbench-Gen2-Update-1.2.12-to-1.2.13-local.zip
+          c1b15fe38b803e05bd60f76de7bda686f670d638ed8c10162848ed12019b8fd4  Leanwatts-Testbench-Gen2-Update-1.2.12-to-1.2.13-local.zip.sha256
+          e20ff728701b3d8c3b7fc61e7bb08c569d6c314ccd0dc78cd213be6cc5262b40  Leanwatts-Testbench-Gen2-Update-1.2.12-to-1.2.13.exe
+          7e74f5c7192f1436499cb5775b6f18a1026b6c3968966c2297c2355a8536a887  Leanwatts-Testbench-Gen2-Update-1.2.12-to-1.2.13.exe.sha256
+          9448c9ed80fb296c0069b39cb8a7d33fa9b2fd9012f8e54980e9b7e7fa40f0c7  update-manifest.json
+          HASHES
+          sed -i 's/^ *//' hashes
+          sha256sum -c hashes
+          test "$(ls | grep -vc '^hashes$')" = 8
+      - name: Publish v1.2.13 as Latest
+        run: |
+          set -euo pipefail
+          cd stage
+          SHA="$(gh api repos/$GH_REPO/releases/tags/v1.2.13-rc.1 --jq .target_commitish)"
+          gh release create v1.2.13 --repo "$GH_REPO" --target "$SHA" --latest \
+            --title "1.2.13 | update channel" \
+            --notes "Software updates now look for releases under the Leanwatts organisation. Nothing else changed from 1.2.12. Stations on 1.2.12: Check for updates, or run the small update EXE." \
+            $(ls | grep -v '^hashes$')
+      - name: Verify what a station would see
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.13
+          curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update-manifest.json" -o m.json
+          test "$(sha256sum m.json | cut -d' ' -f1)" = 9448c9ed80fb296c0069b39cb8a7d33fa9b2fd9012f8e54980e9b7e7fa40f0c7
