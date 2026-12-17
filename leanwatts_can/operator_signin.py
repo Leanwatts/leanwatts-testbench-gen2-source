@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
@@ -175,6 +175,25 @@ class OperatorSignInDialog(QDialog):
         self.close_button.clicked.connect(self.reject)
         close_row.addWidget(self.close_button)
         body.addLayout(close_row)
+        self._no_default_buttons()
+
+    def _no_default_buttons(self):
+        """Enter must only ever submit the form from the boxes, never press a button.
+
+        The password box signs in on Enter and then disables itself and the buttons while Ops answers.
+        Qt hands the same Enter to the dialog, which presses the default button; with Sign in disabled
+        the default moved to the next button, Close or Quit, and the window closed instead of signing in
+        (reported 17 Dec 2026).
+        """
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+            button.setDefault(False)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # ---- password
     def _set_busy(self, busy):

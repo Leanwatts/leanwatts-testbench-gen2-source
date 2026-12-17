@@ -35,6 +35,7 @@ class GateSignInDialog(OperatorSignInDialog):
         self.settings_button = QPushButton("Dashboard settings")
         self.settings_button.setToolTip("Set the Ops address and API key for this station, then sign in.")
         self.settings_button.clicked.connect(lambda: self.done(SETTINGS))
+        self.settings_button.setAutoDefault(False)  # Enter must never press it (see _no_default_buttons)
         # the button row is the last layout added to the dialog body
         body = self.layout()
         close_row = body.itemAt(body.count() - 1).layout()

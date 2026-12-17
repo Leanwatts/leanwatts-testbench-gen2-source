@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
 from leanwatts_can import current_operator as _co; _co.allow_station_fallback(True)  # tests may use the station identity
@@ -101,6 +102,26 @@ class GateTests(unittest.TestCase):
             dialog.close_button.click()  # Quit
         self.assertFalse(run_startup_gate(FakeWindow(FakeSettings(client)), dialog_factory=factory(script)))
         self.assertFalse(current_operator.is_signed_in())
+
+    def test_enter_in_the_password_box_does_not_press_quit(self):
+        """Reported 17 Dec 2026: pressing Enter at the gate closed it. The answer comes from a background
+        thread in the real app, so the Sign in button is disabled when the key reaches the dialog."""
+        pending = []
+        dialog = GateSignInDialog(FakeClient(ASHA), None, submit=lambda work, deliver: pending.append((work, deliver)))
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        dialog.activateWindow()
+        QTest.qWaitForWindowActive(dialog)  # focus moves between buttons only in an active window
+        dialog.employee.setText("LW-131")
+        dialog.password.setText("secret")
+        dialog.password.setFocus()
+        QTest.keyClick(dialog.password, Qt.Key.Key_Return)
+        QApplication.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.result(), 0)
+        self.assertEqual(len(pending), 1)
+        for button in (dialog.close_button, dialog.settings_button, dialog.google_button):
+            self.assertFalse(button.autoDefault())
 
     def test_unreachable_ops_blocks_and_says_so(self):
         client = FakeClient(DashboardError("network", None, "down"))
