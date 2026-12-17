@@ -42,6 +42,9 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.13
+- Software updates now look for releases under the Leanwatts organisation. Nothing else changed from 1.2.12.
+
 WHAT IS NEW IN 1.2.12
 - Select a charger on Home. Each variant has independent recipes, work orders, resume and reports.
 - Install the approved local station profile once per Windows account under Recipes > Edit recipe > CAN.

@@ -1,4 +1,4 @@
-"""Reconstruct the vendor runtime from the pinned official installer without executing it."""
+"""Reconstruct the base package from the pinned published 1.2.12 installer without executing it."""
 import hashlib
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 
 from build_gen2_delta import read_release
 
-BASE_HASH = "a19929775b4759aefc4468233e72c6c0c5fb546ba87510f3ddab00b7ee460973"
+BASE_HASH = "ae151040193be45ebc488b6c24e8b54e46e956538e165e57f1d553c31d25f4a9"
 
 
 def recover(setup, archive):
@@ -24,7 +24,7 @@ def recover(setup, archive):
             start = pos - size - offset
             if start >= 0 and data.startswith(b"PK\x03\x04", start):
                 archive.write_bytes(data[start:pos+22+comment])
-                if read_release(archive)[3] != "1.2.11":
+                if read_release(archive)[3] != "1.2.12":
                     raise ValueError("Wrong release identity")
                 return
         pos = data.rfind(b"PK\x05\x06", 0, pos)
@@ -51,7 +51,7 @@ def main():
     manifest = {k: packages[0][k] for k in ("application", "version", "schema")}
     if any(p["version"] != manifest["version"] for p in packages):
         raise ValueError("Installer version mismatch")
-    manifest.update(packages=packages, notes="Variant selection and independent work orders. Install approved station profiles locally.")
+    manifest.update(packages=packages, notes="Update channel now names the Leanwatts organisation. No other change from 1.2.12.")
     (dest / "update-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
