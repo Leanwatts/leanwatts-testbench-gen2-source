@@ -1,5 +1,15 @@
 # SDLC workflow
 
+## Primary-owner exception (18 December 2026)
+
+Follow [AGENTS.md](../../AGENTS.md) for Pradeep's changes and work agents make
+on his explicit instructions. Independent reviews, module-owner sign-off and
+additional approval steps in this document apply to his changes only when he
+explicitly requests them for that change. Do not turn a past review request
+into a standing gate. Automated checks, supervised hardware validation where
+applicable, immutable artifacts and deployment verification remain required.
+Other contributors follow the review/access/release policy Pradeep assigns.
+
 Standing instruction from the project owner: **major tasks run as multiple parallel agents**,
 using every relevant skill and tool. Minor tasks run inline. The orchestrator (the main session)
 plans, dispatches, reviews and integrates; it does not write feature code itself on major tasks.
