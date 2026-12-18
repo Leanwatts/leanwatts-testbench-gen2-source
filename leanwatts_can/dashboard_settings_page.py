@@ -99,7 +99,8 @@ class DashboardSettingsPage(QWidget):
         self.on_saved()
 
     def _recipes_clicked(self, checked):
-        """Changing this station setting asks for administrator approval (see gui._authorize_recipe_setting)."""
+        """Switch the station setting. No administrator login exists in this build (the update source and API key are open too);
+        `can_configure_recipes` is the hook for one."""
         try:
             if not self.can_configure_recipes():
                 self.recipes_box.setChecked(self.settings.work_order_recipes())

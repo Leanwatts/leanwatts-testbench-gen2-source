@@ -137,8 +137,7 @@ class CalibrationWindow(QMainWindow):
             current_version=VERSION)
         # The API key is issued by an administrator every 90 days under a separate manual
         # process, so saving, testing or removing it needs no second administrator login.
-        self.dashboard_page = DashboardSettingsPage(self.dashboard_settings, on_saved=self._dashboard_saved,
-                                                    can_configure_recipes=self._authorize_recipe_setting)
+        self.dashboard_page = DashboardSettingsPage(self.dashboard_settings, on_saved=self._dashboard_saved)
         self.outbox_service.changed.connect(self.history_page.refresh_status)
         self.settings_page = QTabWidget()
         self.settings_page.addTab(self.update_page, "Software updates")
@@ -420,16 +419,6 @@ class CalibrationWindow(QMainWindow):
             if exc.code == "no_recipe":
                 raise OpsRecipeError("no_recipe", exc.message) from None
             raise OpsRecipeError("unreachable" if exc.kind in ("network", "server") else "failed", exc.message) from None
-
-    def _authorize_recipe_setting(self):
-        """Switching `work_order_recipes` needs a local administrator login when administrator accounts exist."""
-        from PySide6.QtWidgets import QDialog
-        from .account_settings import LoginDialog
-        from .session_store import OperatorStore
-        accounts = OperatorStore(self.data_dir)
-        if not accounts.has_accounts():
-            return True
-        return LoginDialog(accounts, self, title="Administrator approval", admin_only=True).exec() == QDialog.DialogCode.Accepted
 
     def fetch_work_orders(self):
         """The EoL work-order list for the dropdown. Runs on a background job; raises ValueError with a plain message."""
