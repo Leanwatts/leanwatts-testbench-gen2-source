@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from . import theme
 from .dashboard_client import DashboardClient
@@ -14,10 +14,11 @@ CLOCK_WARNING_SECONDS = 300
 
 
 class DashboardSettingsPage(QWidget):
-    def __init__(self, settings, *, on_saved=lambda: None, parent=None):
+    def __init__(self, settings, *, on_saved=lambda: None, can_configure_recipes=lambda: True, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.on_saved = on_saved
+        self.can_configure_recipes = can_configure_recipes
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dashboard-test")
         self._future = None
         body = QVBoxLayout(self)
@@ -39,6 +40,12 @@ class DashboardSettingsPage(QWidget):
             form.addWidget(caption)
             form.addWidget(field)
         card.body.addLayout(form)
+        self.recipes_box = QCheckBox("Take a work order's PDI recipe from Ops")
+        self.recipes_box.setToolTip("When on, a PDI work-order run uses the recipe an admin assigned in Ops. "
+                                    "Individual tests keep this station's recipe. Turn on only once Ops has the recipe feature.")
+        self.recipes_box.setChecked(settings.work_order_recipes())
+        self.recipes_box.clicked.connect(self._recipes_clicked)
+        card.body.addWidget(self.recipes_box)
         self.storage = QLabel()
         self.storage.setWordWrap(True)
         card.body.addWidget(self.storage)
@@ -90,6 +97,20 @@ class DashboardSettingsPage(QWidget):
             return
         self._refresh_storage()
         self.on_saved()
+
+    def _recipes_clicked(self, checked):
+        """Changing this station setting asks for administrator approval (see gui._authorize_recipe_setting)."""
+        try:
+            if not self.can_configure_recipes():
+                self.recipes_box.setChecked(self.settings.work_order_recipes())
+                return
+            self.settings.set_work_order_recipes(checked)
+        except (OSError, ValueError) as exc:
+            self.recipes_box.setChecked(self.settings.work_order_recipes())
+            self.status.setText(str(exc) or "The setting could not be saved.")
+            return
+        self.status.setText("PDI work orders now take their recipe from Ops." if checked
+                            else "PDI work orders use this station's recipe again.")
 
     def _forget(self):
         self.settings.forget_key()

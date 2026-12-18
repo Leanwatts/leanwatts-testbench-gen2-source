@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import eic as eic_mod
-from . import exports, serials as sr
+from . import exports, serials as sr, wo_recipe
 from .cycle import PdiCycle, iso
 from .grading import grade
 from .load import LoadError
@@ -117,6 +117,14 @@ class PdiSession:
     work_order = property(lambda s: s._row.get("work_order"))
     stage = property(lambda s: s._row["stage"])
     ended = property(lambda s: bool(s._row.get("ended_at")))
+
+    @property
+    def wo_recipe(self):
+        """The Ops recipe this session's attempts run with (None when the station setting is off or none is loaded)."""
+        return self._svc.session_wo_recipe(self.id)
+
+    def set_wo_recipe(self, found):
+        self._svc.set_session_wo_recipe(self.id, found)
 
     @property
     def operator(self) -> Operator:
@@ -315,13 +323,14 @@ class PdiService:
     variant = "akasa"
 
     def __init__(self, data_dir, *, load_factory, eic_factory, clock=time.time, tool_version="",
-                 sleep=time.sleep, port_lister=None, station=None, reports_dir=None):
+                 sleep=time.sleep, port_lister=None, station=None, reports_dir=None, work_order_recipes=None):
         self.data_dir = Path(data_dir)
         self.reports_dir = Path(reports_dir) if reports_dir else None
         self.report_error = ""
         self.load_factory, self.eic_factory = load_factory, eic_factory
         self.clock, self.sleep, self.tool_version, self.station = clock, sleep, tool_version, station
         self._port_lister = port_lister
+        self.work_order_recipes = work_order_recipes or (lambda: False)  # station setting, off unless switched on
         self.store = Store(self.data_dir / "pdi.sqlite")
         self._ports = (None, None)
         self._busy = threading.Lock()
@@ -401,6 +410,26 @@ class PdiService:
         self.store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('recipe',?)", (json.dumps(r.to_dict()),))
         return r
 
+    # ---- work-order recipe from Ops (station setting `work_order_recipes`; AKASA PDI only)
+    def work_order_recipes_enabled(self) -> bool:
+        return self.variant == "akasa" and bool(self.work_order_recipes())
+
+    def resolve_work_order_recipe(self, work_order, fetch):
+        """Blocking (run it on a worker). The Ops recipe of `work_order`, or the saved copy when Ops cannot be reached.
+        Raises wo_recipe.RecipeUnavailable with a plain message."""
+        return wo_recipe.resolve(self.store, work_order, fetch, _now_iso(self.clock))
+
+    def session_wo_recipe(self, session_id):
+        text = self.store.get_meta(wo_recipe.SESSION_PREFIX + session_id)
+        return wo_recipe.WorkOrderRecipe.from_meta(text) if text else None
+
+    def set_session_wo_recipe(self, session_id, found):
+        if found is not None and not hasattr(found, "recipe"):
+            raise ValueError("Not a work-order recipe.")
+        if self.store.session(session_id) is None:
+            raise ValueError("Session not found.")
+        self.store.set_meta(wo_recipe.SESSION_PREFIX + session_id, found.to_meta() if found is not None else "")
+
     # ---- sessions
     def list_sessions(self) -> list:
         out = []
@@ -413,7 +442,8 @@ class PdiService:
                         "tested": len(latest), "simulation": s["simulation"]})
         return out
 
-    def open_session(self, *, mode, work_order=None, first=None, last=None, stage=DEFAULT_STAGE, operator: Operator, worklist=None) -> PdiSession:
+    def open_session(self, *, mode, work_order=None, first=None, last=None, stage=DEFAULT_STAGE, operator: Operator, worklist=None,
+                     wo_recipe=None) -> PdiSession:
         if mode not in ("wo", "individual"):
             raise ValueError("Choose Work order or Individual test.")
         if stage not in STAGES:
@@ -430,12 +460,16 @@ class PdiService:
             existing = self.store.open_wo_session(wo)
             if existing:
                 raise ValueError(f"A session for {wo} is already open. Resume it.")
+            if self.work_order_recipes_enabled() and wo_recipe is None:
+                raise ValueError("Load this work order's recipe from Ops first.")
         sid = self._unique_id()
         if hasattr(worklist, "to_dict"):
             worklist = worklist.to_dict()
         self.store.insert_session({"id": sid, "mode": mode, "work_order": wo, "stage": stage, "operator": operator.to_dict(),
                                    "range_first": rf, "range_last": rl, "initial_first": rf, "initial_last": rl,
                                    "changes": [], "worklist": worklist, "created_at": sid})
+        if mode == "wo" and wo_recipe is not None and self.work_order_recipes_enabled():
+            self.set_session_wo_recipe(sid, wo_recipe)
         return PdiSession(self, self.store.session(sid))
 
     def _unique_id(self) -> str:
@@ -673,6 +707,15 @@ class PdiService:
     def _run_locked(self, sess, sc, cb, stop):
         st = self.store
         recipe = self.recipe()
+        ops = None
+        if sess.mode == "wo" and self.work_order_recipes_enabled():
+            ops = sess.wo_recipe
+            if ops is None:
+                raise ValueError("This work order's recipe from Ops is not loaded. Load it before testing.")
+            recipe = ops.recipe  # exactly the recipe from Ops; the station recipe is not used for a work-order run
+        snapshot = recipe.snapshot()
+        if ops is not None:
+            snapshot.update(ops.snapshot_extras())
         same = [t for t in sess.attempts() if sr.normalise(t.get("oem")) == sc.oem_serial]
         prev = same[-1] if same else st.last_for_oem(sc.oem_serial)
         if sc.akasa_serial and not prev:
@@ -682,7 +725,7 @@ class PdiService:
         st.insert_attempt({"id": aid, "session_id": sess.id, "seq": st.next_seq(), "serial": sc.akasa_serial,
                            "oem": sc.oem_serial, "attempt_no": len(same) + 1, "retest": bool(prev),
                            "previous_result": prev["result"] if prev else None, "previous_attempt_id": prev["id"] if prev else None,
-                           "status": "open", "recipe": recipe.snapshot(), "started_at": started,
+                           "status": "open", "recipe": snapshot, "started_at": started,
                            "operator": sess.operator.to_dict()})   # committed before any load command
         counter = [0]
         simulation = False
@@ -741,6 +784,8 @@ class PdiService:
             v.reasons.append(outcome.event)
         if outcome.status == "blocked":
             v.reasons.append("No load commands were sent")
+        if ops is not None:
+            det.update(recipe_source=ops.source, recipe_version=ops.version)
         shutdown_verified = bool(outcome.off and outcome.local)
         finished = _now_iso(self.clock)
         st.finish_attempt(aid, status="done", result=v.result, reasons=v.reasons, warnings=v.warnings, measurements=meas,

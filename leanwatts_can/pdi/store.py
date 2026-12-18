@@ -71,6 +71,16 @@ class Store:
             d[k] = bool(d[k])
         return d
 
+    # ------------------------------------------------------------------ meta
+    def get_meta(self, key):
+        with self._lock:
+            row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            return row["value"] if row else None
+
+    def set_meta(self, key, value):
+        with self._lock:
+            self.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, value))
+
     # -------------------------------------------------------------- sessions
     def insert_session(self, s: dict):
         with self._lock:
