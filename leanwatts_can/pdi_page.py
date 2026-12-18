@@ -146,9 +146,7 @@ class RecipeDialog(QDialog):
                 self.tabs.setCurrentIndex(1)
         else:
             body.addLayout(form)
-        self.error = QLabel("")
-        self.error.setWordWrap(True)
-        self.error.setStyleSheet(f"color: {theme.DANGER};")
+        self.error = theme.NoticeLabel("danger")
         body.addWidget(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
                                    | QDialogButtonBox.StandardButton.RestoreDefaults)
@@ -299,9 +297,7 @@ class RangeDialog(QDialog):
         form.addRow("First", self.first)
         form.addRow("Last", self.last)
         body.addLayout(form)
-        self.hint = QLabel("")
-        self.hint.setWordWrap(True)
-        self.hint.setStyleSheet(f"color: {theme.WARNING};")
+        self.hint = theme.NoticeLabel("warning")
         body.addWidget(self.hint)
         self.first.valueChanged.connect(self._update_hint)
         self.last.valueChanged.connect(self._update_hint)
@@ -528,7 +524,7 @@ class PdiPage(QWidget):
         body.addLayout(header)
         self.banner = QLabel("")
         self.banner.setWordWrap(True)
-        self.banner.setStyleSheet(theme.pill_css(theme.WARNING, 0.16, 14) + " border-radius: 14px; padding: 8px 14px;")
+        self.banner.setStyleSheet(theme.pill_css(theme.WARNING, 0.16, theme.FONT_NOTICE) + " border-radius: 14px; padding: 10px 14px; font-weight: 700;")
         self.banner.hide()
         body.addWidget(self.banner)
         self.stack = QStackedWidget()
@@ -595,9 +591,7 @@ class PdiPage(QWidget):
         range_row.addWidget(self.last_spin)
         range_row.addStretch(1)
         form.addRow("OEM positions", range_row)
-        self.range_hint = QLabel("")
-        self.range_hint.setWordWrap(True)
-        self.range_hint.setStyleSheet(f"color: {theme.WARNING};")
+        self.range_hint = theme.NoticeLabel("warning")
         form.addRow("", self.range_hint)
         session.body.addLayout(form)
         self.worklist_status = caption("")
@@ -608,7 +602,7 @@ class PdiPage(QWidget):
         panel.setSpacing(2)
         self.recipe_title = QLabel("Recipe from Ops")
         self.recipe_title.setStyleSheet("font-weight: 600;")
-        self.recipe_status = caption("")
+        self.recipe_status = theme.NoticeLabel("plain")
         self.recipe_grid_box = QWidget()
         self.recipe_grid = QGridLayout(self.recipe_grid_box)
         self.recipe_grid.setContentsMargins(0, 0, 0, 0)
@@ -630,9 +624,7 @@ class PdiPage(QWidget):
         actions.addWidget(self.start_session_button, 2)
         actions.addWidget(self.recipe_button, 1)
         session.body.addLayout(actions)
-        self.start_error = QLabel("")
-        self.start_error.setWordWrap(True)
-        self.start_error.setStyleSheet(f"color: {theme.DANGER};")
+        self.start_error = theme.NoticeLabel("danger")
         session.body.addWidget(self.start_error)
         top.addWidget(session, 3)
 
@@ -701,8 +693,8 @@ class PdiPage(QWidget):
         column.setSpacing(10)
 
         session = theme.Card()
-        session.body.setContentsMargins(18, 12, 18, 12)
-        session.body.setSpacing(6)
+        session.body.setContentsMargins(18, 8, 18, 8)
+        session.body.setSpacing(3)
         top = QHBoxLayout()
         self.session_title = caption("", large=True)
         self.session_title.setStyleSheet("font-size: 19px; font-weight: 600;")
@@ -758,8 +750,8 @@ class PdiPage(QWidget):
         split.addLayout(left, 3)  # 60 / 40 with the serial list
 
         scan = theme.Card()
-        scan.body.setContentsMargins(10, 6, 10, 6)
-        scan.body.setSpacing(4)
+        scan.body.setContentsMargins(10, 4, 10, 4)
+        scan.body.setSpacing(2)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.akasa_serial = QLineEdit()
@@ -771,8 +763,8 @@ class PdiPage(QWidget):
         self.akasa_label = QLabel("AKASA serial (optional)")
         self.oem_label = QLabel("OEM serial (required)")
         for title, field in ((self.oem_label, self.oem_serial), (self.akasa_label, self.akasa_serial)):
-            title.setStyleSheet("font-size: 12px;")
-            field.setStyleSheet("font-size: 17px; font-weight: 600; padding: 3px 5px;")
+            title.setStyleSheet(f"font-size: {theme.FONT_LABEL}px;")
+            field.setStyleSheet("font-size: 18px; font-weight: 600; padding: 3px 5px;")
             group = QVBoxLayout()
             group.setSpacing(1)
             group.addWidget(title)
@@ -797,11 +789,11 @@ class PdiPage(QWidget):
         left.addWidget(scan)
 
         def compact(tile):
-            tile.layout().setContentsMargins(8, 3, 8, 3)
+            tile.layout().setContentsMargins(12, 6, 12, 6)
             tile.layout().setSpacing(0)
-            tile.layout().itemAt(0).widget().setStyleSheet("font-size: 13px;")
-            tile.layout().itemAt(1).layout().setSpacing(3)
-            tile.unit.setStyleSheet("font-size: 13px;")
+            tile.layout().itemAt(1).layout().setSpacing(4)
+            tile.unit.setStyleSheet(f"font-size: {theme.FONT_LABEL}px;")
+            tile.setMinimumHeight(theme.READING_TILE_MIN_H)
             tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         # 2. stage rail: four cells, each with its state and result
@@ -827,8 +819,7 @@ class PdiPage(QWidget):
             self.result_tiles[key] = chip
             chips.addWidget(chip, 1)
         self.efficiency_note = caption(EFFICIENCY_NOTE)
-        self.efficiency_note.setStyleSheet(f"font-size: 11px; color: {theme.MUTED};")
-        self.efficiency_note.setWordWrap(False)
+        self.efficiency_note.setStyleSheet(f"font-size: 14px; color: {theme.MUTED};")
         left.addWidget(self.chips_row)
         left.addWidget(self.efficiency_note)
 
@@ -843,8 +834,8 @@ class PdiPage(QWidget):
         hero = QHBoxLayout()
         hero.setSpacing(8)
         self.reading_tiles = {}
-        self.reading_tiles["v"] = HeroTile("Load voltage", "V", "Waiting for a test")
-        self.reading_tiles["a"] = HeroTile("Load current", "A", "Peak so far —")
+        self.reading_tiles["v"] = HeroTile("Load voltage", "V", "Waiting for a test", px=theme.HERO_PX)
+        self.reading_tiles["a"] = HeroTile("Load current", "A", "Peak so far —", px=theme.HERO_PX)
         hero.addWidget(self.reading_tiles["v"], 1)
         hero.addWidget(self.reading_tiles["a"], 1)
         left.addLayout(hero, 3)
@@ -855,7 +846,7 @@ class PdiPage(QWidget):
                                         ("pf", "Power factor", ""), ("ac_w", "Input power", "W")):
             tile = theme.Tile(caption_text, unit)
             compact(tile)
-            tile.value.setStyleSheet("font-size: 24px; font-weight: 600;")
+            tile.value.setStyleSheet(f"font-size: {theme.FONT_VALUE}px; font-weight: 600;")
             self.reading_tiles[key] = tile
             readings.addWidget(tile, 1)
         left.addLayout(readings, 2)
@@ -864,10 +855,9 @@ class PdiPage(QWidget):
         self.reason_box = QFrame()
         self.reason_box.setObjectName("ReasonBox")
         reasons = QVBoxLayout(self.reason_box)
-        reasons.setContentsMargins(10, 2, 10, 2)
+        reasons.setContentsMargins(12, 6, 12, 6)
         reasons.setSpacing(0)
         self.result_detail = caption("")
-        self.result_detail.setMaximumHeight(62)
         reasons.addWidget(self.result_detail)
         self.reason_box.hide()
         left.addWidget(self.reason_box)
@@ -1507,7 +1497,7 @@ class PdiPage(QWidget):
         found = self._wo_recipe
         self.recipe_grid_box.setVisible(found is not None)
         self.recipe_title.setText(found.label() if found is not None else "Recipe from Ops")
-        self.recipe_status.setStyleSheet("")
+        self.recipe_status.set_kind("plain")
         if found is not None:
             note = f"Version {found.version} · uploaded {self._when(found.uploaded_at)}" if found.uploaded_at else f"Version {found.version}"
             self.recipe_status.setText(note + " · read only")
@@ -1523,7 +1513,7 @@ class PdiPage(QWidget):
             self.recipe_status.setText(f"Asking Ops for the recipe of {self.work_order.text().strip().upper()}…")
         elif self._wo_recipe_error:
             self.recipe_status.setText(self._wo_recipe_error)
-            self.recipe_status.setStyleSheet(f"color: {theme.DANGER};")
+            self.recipe_status.set_kind("danger")
         else:
             self.recipe_status.setText("Pick a work order. Its recipe comes from Ops.")
 
@@ -1894,14 +1884,14 @@ class PdiPage(QWidget):
     @staticmethod
     def _banner_css(key):
         colour = theme.status_color(key).name()
-        return (f"color: {colour}; font-size: 24px; font-weight: 900; padding: 0px 12px; background: {_tint(colour, 0.14)}; "
+        return (f"color: {colour}; font-size: {theme.FONT_BANNER}px; font-weight: 900; padding: 1px 12px; min-height: 32px; background: {_tint(colour, 0.14)}; "
                 f"border: 2px solid {colour}; border-radius: 12px;")
 
     @staticmethod
     def _reason_css(key):
         colour = theme.status_color(key).name()
         return (f"QFrame#ReasonBox {{ background: {_tint(colour, 0.10)}; border: 1px solid {colour}; border-radius: 10px; }} "
-                f"QFrame#ReasonBox QLabel {{ background: transparent; color: {theme.TEXT}; font-size: 14px; }}")
+                f"QFrame#ReasonBox QLabel {{ background: transparent; color: {theme.TEXT}; font-size: {theme.FONT_NOTICE}px; font-weight: 600; }}")
 
     def _fail_stage(self, result):
         """The stage a failed attempt is blamed on: the one still running, else the one the reasons name."""
