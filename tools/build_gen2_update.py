@@ -42,6 +42,11 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.14
+- Sign-in: pressing Enter after typing the employee number and password now signs in. It used to close the window.
+- PDI reports: one folder per work order, Reports/<work order>/, with one copy each of the Full, Range and AKASA files covering every session, and a new "Session date and time" column. Rolling backups are kept in the _backup folder. Individual tests go to Reports/Individual/<date>/. Folders made by earlier versions are left as they are.
+- Work order recipes from Ops (off by default): Settings > Dashboard > "Use the recipe Ops assigns to the work order". When on, a work order run uses the recipe an admin assigned in Ops and cannot start without one. Leave it off until Ops has the feature.
+
 WHAT IS NEW IN 1.2.13
 - Software updates now look for releases under the Leanwatts organisation. Nothing else changed from 1.2.12.
 
