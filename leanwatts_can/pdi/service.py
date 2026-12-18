@@ -489,6 +489,11 @@ class PdiService:
             raise ValueError("That session is closed.")
         return PdiSession(self, row)
 
+    def serial_history(self, session_id, serial) -> dict:
+        """Read-only data for the per-serial detail window: attempts, readings, log and hints of one serial."""
+        from ..serial_detail import build_serial_detail
+        return build_serial_detail(self.store.session(session_id), self.store.attempts(session_id), self.store.readings, serial)
+
     def session_by_id(self, session_id) -> PdiSession:
         row = self.store.session(session_id)
         if not row:
