@@ -27,7 +27,7 @@ from .pdi_live import Chip, HeroTile, StageCell
 from .pdi_trace import PdiTrace
 from .pdi.recipe import FIELDS as RECIPE_FIELDS
 from .pdi_controller import PHASES, PHASE_TITLES, phase_key
-from . import pdi_worklist
+from . import pdi_worklist, serial_detail_dialog
 from . import work_order_list as wol
 from .session_page import WorkOrderCombo, _FetchJob
 from .worklist import Worklist
@@ -437,6 +437,7 @@ class PdiPage(QWidget):
     _orders_loaded = Signal(int, object, str)                 # generation, rows, note
     _recipe_loaded = Signal(int, str, object, str)            # generation, reference, WorkOrderRecipe or None, message
     _session_recipe_loaded = Signal(str, object, str, str)    # session id, WorkOrderRecipe or None, message, failure code
+    serial_report_requested = Signal(dict)  # {"work_order","serial","session_id","attempt_id"} from the serial detail window
 
     def __init__(self, controller, client_provider, parent=None, data_dir=None):
         super().__init__(parent)
@@ -892,6 +893,10 @@ class PdiPage(QWidget):
         self.serial_tabs.addTab(self.pending_list, "Pending")
         self.pending_label = caption()
         results.body.addWidget(self.pending_label)
+        self.details_button = QPushButton("Details of selected serial")  # per-serial window; double-click does the same
+        self.details_button.clicked.connect(lambda *_: serial_detail_dialog.open_for_page(self))
+        self.table.cellDoubleClicked.connect(lambda row, _c: serial_detail_dialog.open_for_page(self, row))
+        results.body.addWidget(self.details_button)
         results.setMinimumWidth(360)
         self.serial_tabs.tabBar().setUsesScrollButtons(False)
         split.addWidget(results, 2)
