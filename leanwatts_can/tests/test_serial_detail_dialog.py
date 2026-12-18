@@ -186,7 +186,7 @@ class PageHookupTests(PdiTestCase):
         self.assertEqual(d.detail["oem"], "WO-S00479-1-002")
         self.assertEqual(d.detail["attempt_count"], 1)
         self.assertEqual(d.banner.text(), "PASSED")
-        self.assertTrue(d.report_button.isHidden())      # nothing connected on the page yet
+        self.assertFalse(d.report_button.isHidden())     # the page forwards it to the debug report (wired in PdiPage)
         d.close()
 
     def test_details_button_uses_the_selected_row(self):
