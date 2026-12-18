@@ -423,7 +423,8 @@ class PdiReportsPage(QWidget):
         self.formats.addItem("Backup with all attempts (.json)", "backup")
         service = self.page.controller.service
         if getattr(service, "reports_dir", None):
-            self.location.setText(f"Report folder  ·  {service.report_folder(item['id'])}")
+            locate = getattr(service, "report_location", service.report_folder)
+            self.location.setText(f"Report folder  ·  {locate(item['id'])}")
 
     def save(self):
         if self.page.controller.busy or self.sessions.currentData() not in self.records:

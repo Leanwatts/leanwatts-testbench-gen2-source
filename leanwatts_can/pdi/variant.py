@@ -123,8 +123,8 @@ class CanInspection(PdiService):
         return "LW_PDI_BAXY_4855_" + super().report_basename(session_id)
 
     def export_full_csv(self, session_id, dest):
-        session, rows = self._sess_atts(session_id)
-        header = ["Variant", "Work order", "Session", "OEM serial", "Operator", "Attempt", "Retest", "Finished UTC",
+        session, rows, by_id = self._scope_data(session_id)
+        header = ["Variant", "Work order", "Session", "Session date and time", "OEM serial", "Operator", "Attempt", "Retest", "Finished UTC",
                   "Result", "Expected firmware", "Read firmware", "Charger IDs", "Read serial", "CAN verified",
                   "CAN stopped", "Charger temperature C", "Requested A", "BMS limit V", "Min A", "Max A", "OCV V"]
         for n in (1, 2):
@@ -134,8 +134,9 @@ class CanInspection(PdiService):
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
             can = d.get("can", {})
-            row = ["BAXY/CE Gen2 4855 LCD", session.get("work_order"), session_id, a["oem"],
-                   (a.get("operator") or session["operator"]).get("name"), a["attempt_no"], a["retest"],
+            own = by_id.get(a["session_id"]) or session
+            row = ["BAXY/CE Gen2 4855 LCD", own.get("work_order"), own["id"], exports.session_start_text(own["created_at"]),
+                   a["oem"], (a.get("operator") or own["operator"]).get("name"), a["attempt_no"], a["retest"],
                    a.get("finished_at"), a["result"], r.get("firmware"), can.get("firmware"), can.get("ids"),
                    can.get("serial"), can.get("verified"), can.get("stopped"), can.get("temperature_c"),
                    r.get("current"), r.get("request_v"), r.get("minimum"), r.get("maximum"), m.get("ocv_v")]
