@@ -1,0 +1,56 @@
+name: Publish verified 1.2.14
+# Promotes the 1.2.14 pre-release to Latest: re-publishes the SAME files, checked against
+# pinned SHA-256 values, under the tag v1.2.14. Fails before publishing if anything differs.
+# Run it only after the pre-release has been installed and checked on a bench station.
+on:
+  push:
+    branches: [build/publish-1.2.14]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the starting state
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.13
+          test "$(gh api repos/$GH_REPO/releases/tags/v1.2.14-rc.1 --jq .prerelease)" = true
+          test "$(gh api repos/$GH_REPO/releases/tags/v1.2.14-rc.1 --jq .target_commitish)" = 3b5d92ad1c5ae36f5bdf2b3089c5f098100a30d0
+      - name: Download the pre-release files and verify each SHA-256
+        run: |
+          set -euo pipefail
+          mkdir stage && cd stage
+          gh release download v1.2.14-rc.1 --repo "$GH_REPO"
+          cat > hashes <<'HASHES'
+          1fe24923ef82fa713d555f68ffeb05828c9a1e0092ea91c10d0ddfb7d86d9ead  build-summary.json
+          829724f1c778abedba2c8069633d18e4a1b3c1901088e205b0edc84c8b718427  Leanwatts-Testbench-Gen2-Setup-1.2.14.exe
+          76aef8b02720f878121fe511c781bc778c6dabd12644a6a6d09108e2ec80af55  Leanwatts-Testbench-Gen2-Setup-1.2.14.exe.sha256
+          f37c53b3c4deeee20b9f0fcf3c83c33511c9e2e0060ee09d1fc9c570970ce348  Leanwatts-Testbench-Gen2-Update-1.2.13-to-1.2.14-local.zip
+          b183b83c215ee3c9ebdb2767659362bf8608303a43c3834584e1af30d86b0a56  Leanwatts-Testbench-Gen2-Update-1.2.13-to-1.2.14-local.zip.sha256
+          032049b331a0a16c21c340636e6670daccaf5f1ace896d1d0402392898503e2d  Leanwatts-Testbench-Gen2-Update-1.2.13-to-1.2.14.exe
+          b574d3d83668198d279e3959b8d8f66d202f07e83c93b0997098dbb1d900390c  Leanwatts-Testbench-Gen2-Update-1.2.13-to-1.2.14.exe.sha256
+          94906b27cf2354162cc10034d6a2e5dc49691ed4c54f9bab52062a23d9c9a7f6  update-manifest.json
+          HASHES
+          sed -i 's/^ *//' hashes
+          sha256sum -c hashes
+          test "$(ls | grep -vc '^hashes$')" = 8
+      - name: Publish v1.2.14 as Latest
+        run: |
+          set -euo pipefail
+          cd stage
+          SHA="$(gh api repos/$GH_REPO/releases/tags/v1.2.14-rc.1 --jq .target_commitish)"
+          gh release create v1.2.14 --repo "$GH_REPO" --target "$SHA" --latest \
+            --title "1.2.14 | sign-in fix, work order folders, Ops recipes" \
+            --notes "Sign-in: Enter signs in. PDI reports: one folder per work order with one copy of each file, a Session date and time column, and backups. Optional work order recipes from Ops, off by default; leave it off until Ops has the feature. Stations on 1.2.13: Check for updates, or run the small update EXE." \
+            $(ls | grep -v '^hashes$')
+      - name: Verify what a station would see
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.14
+          curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update-manifest.json" -o m.json
+          test "$(sha256sum m.json | cut -d' ' -f1)" = 94906b27cf2354162cc10034d6a2e5dc49691ed4c54f9bab52062a23d9c9a7f6
