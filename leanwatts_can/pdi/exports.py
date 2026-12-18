@@ -5,7 +5,7 @@ import io
 import json
 import re
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 from xml.sax.saxutils import escape
 
@@ -16,8 +16,8 @@ HEADERS = ["Sr. No.", "AKASA Sr. No.", "OEM Sr. No.", "Operating Voltage (V)", "
            "Operating Power (W)", "AC Operating voltage (V)", "AC Operating current (A)", "PF",
            "AC Operating Power (W)", "Operating Effciency (%)- UUT1", "OCV (V)", "Maximum Cut-Off Voltage ( V)",
            "Maximum Current (A)", "Maximum Power (W)", "AKASA PDI Person Name", "Test Status",
-           "Accessories – Warranty Card"]
-COLS = "ABCDEFGHIJKLMNOPQR"
+           "Accessories – Warranty Card", "Session date and time"]
+COLS = "ABCDEFGHIJKLMNOPQRS"
 BACKUP_FORMAT = "LW-PDI-1"
 _BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -28,6 +28,29 @@ def latest_per_serial(attempts: list) -> list:
     for a in attempts:
         seen[sr.identity(a)] = a
     return list(seen.values())
+
+
+def session_start_text(created_at) -> str:
+    """Session start in the PC's local time, DD-MM-YYYY HH:MM ('' when the stamp cannot be read)."""
+    try:
+        moment = datetime.strptime(str(created_at), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    return moment.astimezone().strftime("%d-%m-%Y %H:%M")
+
+
+def session_local_date(created_at) -> str:
+    """Local calendar date (YYYY-MM-DD) of a session start; 'undated' when the stamp cannot be read."""
+    text = session_start_text(created_at)
+    return f"{text[6:10]}-{text[3:5]}-{text[0:2]}" if text else "undated"
+
+
+def _sessions_of(session: dict, sessions) -> dict:
+    return dict(sessions) if sessions else {session["id"]: session}
+
+
+def _start_of(a: dict, by_id: dict, fallback: dict) -> str:
+    return session_start_text((by_id.get(a.get("session_id")) or fallback).get("created_at"))
 
 
 def _x(v) -> str:
@@ -61,12 +84,14 @@ def _row_values(a: dict) -> dict:
             "peak": m.get("peak_a")}
 
 
-def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optional[bytes] = None) -> bytes:
-    """Build the AKASA PDI workbook: 4 merged title rows, 18 columns, headers row 5, data from row 6."""
+def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optional[bytes] = None, sessions=None) -> bytes:
+    """Build the AKASA PDI workbook: 4 merged title rows, 19 columns (the last is the session start), headers row 5,
+    data from row 6. `sessions` maps session id to session when the attempts come from several sessions."""
+    by_id = _sessions_of(session, sessions)
     records = latest_per_serial(attempts)
     labels = ["AKASA CLEAN ENERGY PVT.LTD.", "PDI REPORT – AKASA CHARGER",
               "DISPATCHED ON: " + dispatch_text(dispatch_date), "Charger specification:  57V 25A"]
-    widths = [7, 24, 22, 17.38, 17.38, 17, 19.88, 19.63, 19, 19.75, 21, 15, 23.75, 17.63, 17.25, 19.75, 13, 19]
+    widths = [7, 24, 22, 17.38, 17.38, 17, 19.88, 19.63, 19, 19.75, 21, 15, 23.75, 17.63, 17.25, 19.75, 13, 19, 21]
 
     def txt(ref, s, v):
         return f'<c r="{ref}" s="{s}" t="inlineStr"><is><t xml:space="preserve">{_x(v)}</t></is></c>'
@@ -144,6 +169,7 @@ def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optio
         else:
             c.append(txt(f"Q{j}", 4, res))
         c.append(f'<c r="R{j}" s="4"/>')
+        c.append(txt(f"S{j}", 4, _start_of(a, by_id, session)))
         rows_xml.append(f'<row r="{j}" ht="23" customHeight="1">{"".join(c)}</row>')
         cf.append(f'<conditionalFormatting sqref="K{j}"><cfRule type="expression" dxfId="0" priority="{i + 1}">'
                   f'<formula>AND(ISNUMBER(K{j}),OR(K{j}&lt;{rec.get("warning", 90):g},K{j}&gt;100))</formula></cfRule></conditionalFormatting>')
@@ -152,7 +178,7 @@ def akasa_workbook(session: dict, attempts: list, dispatch_date, logo_png: Optio
         cf.append(f'<conditionalFormatting sqref="I6:I{n + 5}"><cfRule type="expression" dxfId="0" priority="{n + 1}">'
                   f'<formula>OR(NOT(ISNUMBER(I6)),I6&lt;0,NOT(ISNUMBER(J6)))</formula></cfRule></conditionalFormatting>')
     cols = "<cols>" + "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths, 1)) + "</cols>"
-    merges = "<mergeCells count=\"4\">" + "".join(f'<mergeCell ref="A{r}:R{r}"/>' for r in range(1, 5)) + "</mergeCells>"
+    merges = "<mergeCells count=\"4\">" + "".join(f'<mergeCell ref="A{r}:S{r}"/>' for r in range(1, 5)) + "</mergeCells>"
     drawing = '<drawing r:id="rId1"/>' if logo_png else ""
     NS = ('xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
           'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
@@ -221,7 +247,7 @@ def _csv(rows) -> str:
     return "﻿" + "\r\n".join(",".join(cell(v) for v in row) for row in rows) + "\r\n"
 
 
-FULL_HEADERS = ["Work order", "Stage", "Operator", "Session UTC", "Serial", "OEM", "Run number", "Result", "OCV V",
+FULL_HEADERS = ["Work order", "Stage", "Operator", "Session UTC", "Session date and time", "Serial", "OEM", "Run number", "Result", "OCV V",
                 "Cutoff V", "53 V avg A", "55 V avg A", "55 V AKASA efficiency %", "55 V mean AC W", "End UTC", "Recipe",
                 "53 V mean V", "53 V mean DC W", "53 V mean AC W", "53 V efficiency %", "55 V mean V", "55 V mean DC W",
                 "Mode", "Range start", "Range end", "Serial attempt", "Retest", "Previous result", "Previous run UTC",
@@ -234,21 +260,22 @@ FULL_HEADERS = ["Work order", "Stage", "Operator", "Session UTC", "Serial", "OEM
                 "53 V VA/|W| (diagnostic)", "55 V VA/|W| (diagnostic)"]
 
 
-def full_csv(session: dict, attempts: list) -> str:
+def full_csv(session: dict, attempts: list, sessions=None) -> str:
+    by_id = _sessions_of(session, sessions)
     out = [FULL_HEADERS]
-    op = session.get("operator") or {}
-    opname = op.get("name", "") + (f" ({op['employee_id']})" if op.get("employee_id") else "")
     for i, a in enumerate(latest_per_serial(attempts), 1):
         m, d = a.get("measurements") or {}, a.get("details") or {}
         rec = a.get("recipe") or {}
         # Each row names the operator who ran that attempt (a session can change hands between shifts).
+        op = (by_id.get(a.get("session_id")) or session).get("operator") or {}
         ao = a.get("operator") if isinstance(a.get("operator"), dict) and a["operator"].get("name") else op
         opname = ao.get("name", "") + (f" ({ao['employee_id']})" if ao.get("employee_id") else "")
-        rng = (sr.pad(session["range_first"]), sr.pad(session["range_last"])) if session.get("range_first") is not None else ("", "")
-        out.append([session.get("work_order") or "", session["stage"], opname, session["id"], a["serial"], a.get("oem") or "", i,
+        own = by_id.get(a.get("session_id")) or session
+        rng = (sr.pad(own["range_first"]), sr.pad(own["range_last"])) if own.get("range_first") is not None else ("", "")
+        out.append([own.get("work_order") or "", own["stage"], opname, own["id"], _start_of(a, by_id, session), a["serial"], a.get("oem") or "", i,
                     a.get("result"), m.get("ocv_v"), m.get("cutoff_v"), d.get("i53"), d.get("i55"), m.get("efficiency_pct"),
                     d.get("ac_w55"), a.get("finished_at"), "AKASA " + str(rec.get("recipe", "")), d.get("v53"), d.get("w53"),
-                    d.get("ac_w53"), d.get("eff53_pct"), d.get("v55"), d.get("w55"), "wo" if session["mode"] == "wo" else "single",
+                    d.get("ac_w53"), d.get("eff53_pct"), d.get("v55"), d.get("w55"), "wo" if own["mode"] == "wo" else "single",
                     rng[0], rng[1], a["attempt_no"], "YES" if a.get("retest") else "NO", a.get("previous_result"),
                     a.get("previous_attempt_id"), a["id"], a.get("status"), "; ".join(a.get("reasons") or []), d.get("event"),
                     d.get("off_verified"), d.get("local_verified"), m.get("peak_a"), m.get("max_power_w"), d.get("max_ac_w"),
@@ -262,25 +289,33 @@ def full_csv(session: dict, attempts: list) -> str:
     return _csv(out)
 
 
-def range_csv(session: dict, attempts: list) -> str:
-    out = [["Work order", "Stage", "Start", "End", "Number", "Scanned serial", "Latest result", "Attempts in WO", "Repeat",
-            "Last test UTC", "Previous result", "Range changes UTC"]]
+def range_csv(session: dict, attempts: list, sessions=None) -> str:
+    """Work-order range sheet. With `sessions` (id -> session) it covers every session of the work order."""
+    by_id = _sessions_of(session, sessions)
+    out = [["Work order", "Stage", "Session date and time", "Start", "End", "Number", "Scanned serial", "Latest result",
+            "Attempts in WO", "Repeat", "Last test UTC", "Previous result", "Range changes UTC"]]
     if session.get("range_first") is None:
         return _csv(out)
+    changes = []
+    for sid in sorted(by_id, key=lambda k: by_id[k].get("created_at") or ""):
+        changes.extend(by_id[sid].get("changes") or [])
     slots = {}
     for a in attempts:
-        n = sr.position(a, session.get("worklist"))
+        own = by_id.get(a.get("session_id")) or session
+        n = sr.position(a, own.get("worklist"))
         if n is not None:
             key = (n, sr.identity(a))
             prev = slots.get(key)
             slots[key] = (a, (prev[1] if prev else 0) + 1)
-    first, last = session["range_first"], session["range_last"]
     for (n, _), (a, cnt) in sorted(slots.items()):
-        if not first <= n <= last:
+        own = by_id.get(a.get("session_id")) or session
+        first, last = own.get("range_first"), own.get("range_last")
+        if first is None or not first <= n <= last:
             continue
-        out.append([session.get("work_order") or "", session["stage"], sr.pad(first), sr.pad(last), sr.pad(n), a.get("oem") or a["serial"],
-                    a.get("result") or "PENDING", cnt, "YES" if a.get("retest") or cnt > 1 else "", a["id"],
-                    a.get("previous_result"), json.dumps(session.get("changes") or []) if len(out) == 1 else ""])
+        out.append([own.get("work_order") or "", own["stage"], _start_of(a, by_id, session), sr.pad(first), sr.pad(last),
+                    sr.pad(n), a.get("oem") or a["serial"], a.get("result") or "PENDING", cnt,
+                    "YES" if a.get("retest") or cnt > 1 else "", a["id"], a.get("previous_result"),
+                    json.dumps(changes) if len(out) == 1 else ""])
     return _csv(out)
 
 

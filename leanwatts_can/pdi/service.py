@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import eic as eic_mod
-from . import exports, serials as sr
+from . import exports, serials as sr, wo_recipe
 from .cycle import PdiCycle, iso
 from .grading import grade
 from .load import LoadError
@@ -117,6 +117,14 @@ class PdiSession:
     work_order = property(lambda s: s._row.get("work_order"))
     stage = property(lambda s: s._row["stage"])
     ended = property(lambda s: bool(s._row.get("ended_at")))
+
+    @property
+    def wo_recipe(self):
+        """The Ops recipe this session's attempts run with (None when the station setting is off or none is loaded)."""
+        return self._svc.session_wo_recipe(self.id)
+
+    def set_wo_recipe(self, found):
+        self._svc.set_session_wo_recipe(self.id, found)
 
     @property
     def operator(self) -> Operator:
@@ -315,13 +323,14 @@ class PdiService:
     variant = "akasa"
 
     def __init__(self, data_dir, *, load_factory, eic_factory, clock=time.time, tool_version="",
-                 sleep=time.sleep, port_lister=None, station=None, reports_dir=None):
+                 sleep=time.sleep, port_lister=None, station=None, reports_dir=None, work_order_recipes=None):
         self.data_dir = Path(data_dir)
         self.reports_dir = Path(reports_dir) if reports_dir else None
         self.report_error = ""
         self.load_factory, self.eic_factory = load_factory, eic_factory
         self.clock, self.sleep, self.tool_version, self.station = clock, sleep, tool_version, station
         self._port_lister = port_lister
+        self.work_order_recipes = work_order_recipes or (lambda: False)  # station setting, off unless switched on
         self.store = Store(self.data_dir / "pdi.sqlite")
         self._ports = (None, None)
         self._busy = threading.Lock()
@@ -401,6 +410,26 @@ class PdiService:
         self.store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('recipe',?)", (json.dumps(r.to_dict()),))
         return r
 
+    # ---- work-order recipe from Ops (station setting `work_order_recipes`; AKASA PDI only)
+    def work_order_recipes_enabled(self) -> bool:
+        return self.variant == "akasa" and bool(self.work_order_recipes())
+
+    def resolve_work_order_recipe(self, work_order, fetch):
+        """Blocking (run it on a worker). The Ops recipe of `work_order`, or the saved copy when Ops cannot be reached.
+        Raises wo_recipe.RecipeUnavailable with a plain message."""
+        return wo_recipe.resolve(self.store, work_order, fetch, _now_iso(self.clock))
+
+    def session_wo_recipe(self, session_id):
+        text = self.store.get_meta(wo_recipe.SESSION_PREFIX + session_id)
+        return wo_recipe.WorkOrderRecipe.from_meta(text) if text else None
+
+    def set_session_wo_recipe(self, session_id, found):
+        if found is not None and not hasattr(found, "recipe"):
+            raise ValueError("Not a work-order recipe.")
+        if self.store.session(session_id) is None:
+            raise ValueError("Session not found.")
+        self.store.set_meta(wo_recipe.SESSION_PREFIX + session_id, found.to_meta() if found is not None else "")
+
     # ---- sessions
     def list_sessions(self) -> list:
         out = []
@@ -413,7 +442,8 @@ class PdiService:
                         "tested": len(latest), "simulation": s["simulation"]})
         return out
 
-    def open_session(self, *, mode, work_order=None, first=None, last=None, stage=DEFAULT_STAGE, operator: Operator, worklist=None) -> PdiSession:
+    def open_session(self, *, mode, work_order=None, first=None, last=None, stage=DEFAULT_STAGE, operator: Operator, worklist=None,
+                     wo_recipe=None) -> PdiSession:
         if mode not in ("wo", "individual"):
             raise ValueError("Choose Work order or Individual test.")
         if stage not in STAGES:
@@ -430,12 +460,16 @@ class PdiService:
             existing = self.store.open_wo_session(wo)
             if existing:
                 raise ValueError(f"A session for {wo} is already open. Resume it.")
+            if self.work_order_recipes_enabled() and wo_recipe is None:
+                raise ValueError("Load this work order's recipe from Ops first.")
         sid = self._unique_id()
         if hasattr(worklist, "to_dict"):
             worklist = worklist.to_dict()
         self.store.insert_session({"id": sid, "mode": mode, "work_order": wo, "stage": stage, "operator": operator.to_dict(),
                                    "range_first": rf, "range_last": rl, "initial_first": rf, "initial_last": rl,
                                    "changes": [], "worklist": worklist, "created_at": sid})
+        if mode == "wo" and wo_recipe is not None and self.work_order_recipes_enabled():
+            self.set_session_wo_recipe(sid, wo_recipe)
         return PdiSession(self, self.store.session(sid))
 
     def _unique_id(self) -> str:
@@ -471,7 +505,15 @@ class PdiService:
             raise ValueError("Session not found.")
         doc = exports.backup_dict(s, self.store.attempts(session_id), self.store.readings, _now_iso(self.clock))
         doc["variant"] = self.variant
-        Path(path).write_text(json.dumps(doc, indent=1, allow_nan=False), encoding="utf-8")
+        text = json.dumps(doc, indent=1, allow_nan=False)
+        path = Path(path)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, prefix=".", suffix=".tmp") as handle:
+            temp = Path(handle.name)
+        try:
+            temp.write_text(text, encoding="utf-8")
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
     def import_backup(self, path) -> str:
         """Restore a LW-PDI-1 backup. Never overwrites: an existing session id with all its attempts is a no-op."""
@@ -510,32 +552,116 @@ class PdiService:
             raise ValueError("Session not found.")
         return s, self.store.attempts(session_id)
 
+    # One folder per work order, one per date for individual tests. Every session of that scope feeds the same files.
+    @staticmethod
+    def _label(session) -> str:
+        return re.sub(r"[^A-Za-z0-9_-]", "_", str(session.get("work_order") or "Individual"))[:40]
+
+    def _scope(self, session_id) -> tuple:
+        """(sessions, key) for the folder `session_id` reports into: every session of the same work order (matched on the
+        folder name, case-blind like Windows), or every individual session started on the same local date."""
+        session = self.store.session(session_id)
+        if not session:
+            raise ValueError("Session not found.")
+        if session["mode"] == "wo":
+            key = ("wo", self._label(session).lower())
+            same = lambda x: x["mode"] == "wo" and self._label(x).lower() == key[1]
+        else:
+            key = ("individual", exports.session_local_date(session["created_at"]))
+            same = lambda x: x["mode"] != "wo" and exports.session_local_date(x["created_at"]) == key[1]
+        members = [x for x in self.store.sessions() if same(x)]
+        members.sort(key=lambda x: x["created_at"])
+        return members, key
+
+    def _scope_data(self, session_id) -> tuple:
+        """(this session, all attempts of the scope in order, session id -> session)."""
+        session = self.store.session(session_id)
+        members, _ = self._scope(session_id)
+        attempts = []
+        for member in members:
+            attempts.extend(self.store.attempts(member["id"]))
+        attempts.sort(key=lambda a: a["seq"])
+        return session, attempts, {m["id"]: m for m in members}
+
     def report_basename(self, session_id):
-        """Work order (or Individual) plus the session date, for export file names."""
+        """Work order (or Individual plus its date) for export file names."""
         session = self.store.session(session_id) or {}
-        label = re.sub(r"[^A-Za-z0-9_-]", "_", str(session.get("work_order") or "Individual"))[:40]
-        digits = re.sub(r"[^0-9]", "", str(session.get("created_at") or ""))[:8]
-        day = f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}" if len(digits) == 8 else "undated"
-        return f"{label}_{day}"
+        label = self._label(session)
+        if session.get("mode") == "wo":
+            return label
+        return f"{label}_{exports.session_local_date(session.get('created_at'))}"
 
     def report_folder(self, session_id):
+        """`<reports>/<work order>/` or `<reports>/Individual/<date>/`."""
         session = self.store.session(session_id)
         if not session or self.reports_dir is None:
             raise ValueError("Report folder unavailable.")
-        label = session.get("work_order") or "Individual"
-        prefix = re.sub(r"[^A-Za-z0-9_-]", "_", str(label))[:40]
+        if session["mode"] == "wo":
+            return self.reports_dir / self._label(session)
+        return self.reports_dir / "Individual" / exports.session_local_date(session["created_at"])
+
+    def legacy_report_folder(self, session_id):
+        """The per-session folder earlier versions wrote (`<WO>_<timestamp>_<token>`). Never written any more."""
+        session = self.store.session(session_id)
+        if not session or self.reports_dir is None:
+            raise ValueError("Report folder unavailable.")
         stamp = re.sub(r"[^0-9]", "", session["created_at"])[:14]
         token = hashlib.sha256(session_id.encode()).hexdigest()[:12]
-        return self.reports_dir / f"{prefix}_{stamp}_{token}"
+        return self.reports_dir / f"{self._label(session)}_{stamp}_{token}"
+
+    def report_location(self, session_id):
+        """Where to look for a session's reports: the shared folder, or the old per-session folder for a session that
+        only has that one."""
+        folder = self.report_folder(session_id)
+        if not folder.exists():
+            old = self.legacy_report_folder(session_id)
+            if old.exists():
+                return old
+        return folder
+
+    @staticmethod
+    def _backup_name(session_id) -> str:
+        return "LW-PDI-1_" + re.sub(r"[^0-9A-Za-z]", "", session_id) + ".json"
+
+    def _publish(self, folder: Path, name: str, write) -> None:
+        """Write `name` atomically: a temp file in the same folder, then replace. A failed export leaves the previous file
+        untouched; a complete temp file whose replace failed (Excel holding the file) is kept in `_backup/` as
+        `<name>.pending` so the data is not lost."""
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False, prefix=".", suffix=".tmp") as handle:
+            temp = Path(handle.name)
+        pending = folder / "_backup" / (name + ".pending")
+        try:
+            write(temp)
+            try:
+                temp.replace(folder / name)
+            except OSError:
+                pending.parent.mkdir(parents=True, exist_ok=True)
+                temp.replace(pending)
+                raise
+            pending.unlink(missing_ok=True)
+        finally:
+            temp.unlink(missing_ok=True)
 
     def save_reports(self, session_id):
-        """Publish complete files only. A locked Excel file must not invalidate the test."""
+        """Rewrite the single set of files for this session's folder (all its sessions) and its rolling backups.
+        Complete files only: a locked Excel file must not invalidate the test."""
         if self.reports_dir is None:
             return
         self.report_error = ""
+        failures = []
         try:
             folder = self.report_folder(session_id)
-            folder.mkdir(parents=True, exist_ok=True)
+            backups = folder / "_backup"
+            backups.mkdir(parents=True, exist_ok=True)
+            members, _ = self._scope(session_id)
+            # Backups first, so session data survives whatever happens to the spreadsheets.
+            for member in members:
+                target = backups / self._backup_name(member["id"])
+                if member["id"] == session_id or not target.exists():
+                    try:
+                        self._publish(backups, target.name, lambda temp, sid=member["id"]: self.export_backup(sid, temp))
+                    except Exception as exc:
+                        failures.append(exc)
             base = self.report_basename(session_id)
             jobs = [(f"{base}_Full.csv", self.export_full_csv)]
             if self.store.session(session_id)["mode"] == "wo":
@@ -543,29 +669,28 @@ class PdiService:
             if self.variant == "akasa":
                 jobs.append((f"{base}_AKASA.xlsx", lambda sid, path: self.export_akasa_xlsx(sid, path, None)))
             for name, export in jobs:
-                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
-                    temp = Path(handle.name)
                 try:
-                    export(session_id, temp)
-                    temp.replace(folder / name)
-                finally:
-                    temp.unlink(missing_ok=True)
+                    self._publish(folder, name, lambda temp, export=export: export(session_id, temp))
+                except Exception as exc:
+                    failures.append(exc)
         except Exception as exc:
-            self.report_error = f"Result saved in station history. Report export failed: {exc}"
+            failures.append(exc)
+        if failures:
+            self.report_error = f"Result saved in station history. Report export failed: {failures[0]}"
 
     def export_akasa_xlsx(self, session_id, dest, dispatch_date):
         if self.variant != "akasa":
             raise ValueError("AKASA export is only available for AKASA sessions.")
-        s, a = self._sess_atts(session_id)
-        Path(dest).write_bytes(exports.akasa_workbook(s, a, dispatch_date, self._logo()))
+        s, a, by_id = self._scope_data(session_id)
+        Path(dest).write_bytes(exports.akasa_workbook(s, a, dispatch_date, self._logo(), by_id))
 
     def export_full_csv(self, session_id, dest):
-        s, a = self._sess_atts(session_id)
-        Path(dest).write_text(exports.full_csv(s, a), encoding="utf-8", newline="")
+        s, a, by_id = self._scope_data(session_id)
+        Path(dest).write_text(exports.full_csv(s, a, by_id), encoding="utf-8", newline="")
 
     def export_range_csv(self, session_id, dest):
-        s, a = self._sess_atts(session_id)
-        Path(dest).write_text(exports.range_csv(s, a), encoding="utf-8", newline="")
+        s, a, by_id = self._scope_data(session_id)
+        Path(dest).write_text(exports.range_csv(s, a, by_id), encoding="utf-8", newline="")
 
     # ---- the attempt runner
     def _run_attempt(self, sess: PdiSession, sc: ScanResult, cb: Callbacks, stop: threading.Event) -> AttemptResult:
@@ -582,6 +707,15 @@ class PdiService:
     def _run_locked(self, sess, sc, cb, stop):
         st = self.store
         recipe = self.recipe()
+        ops = None
+        if sess.mode == "wo" and self.work_order_recipes_enabled():
+            ops = sess.wo_recipe
+            if ops is None:
+                raise ValueError("This work order's recipe from Ops is not loaded. Load it before testing.")
+            recipe = ops.recipe  # exactly the recipe from Ops; the station recipe is not used for a work-order run
+        snapshot = recipe.snapshot()
+        if ops is not None:
+            snapshot.update(ops.snapshot_extras())
         same = [t for t in sess.attempts() if sr.normalise(t.get("oem")) == sc.oem_serial]
         prev = same[-1] if same else st.last_for_oem(sc.oem_serial)
         if sc.akasa_serial and not prev:
@@ -591,7 +725,7 @@ class PdiService:
         st.insert_attempt({"id": aid, "session_id": sess.id, "seq": st.next_seq(), "serial": sc.akasa_serial,
                            "oem": sc.oem_serial, "attempt_no": len(same) + 1, "retest": bool(prev),
                            "previous_result": prev["result"] if prev else None, "previous_attempt_id": prev["id"] if prev else None,
-                           "status": "open", "recipe": recipe.snapshot(), "started_at": started,
+                           "status": "open", "recipe": snapshot, "started_at": started,
                            "operator": sess.operator.to_dict()})   # committed before any load command
         counter = [0]
         simulation = False
@@ -650,6 +784,8 @@ class PdiService:
             v.reasons.append(outcome.event)
         if outcome.status == "blocked":
             v.reasons.append("No load commands were sent")
+        if ops is not None:
+            det.update(recipe_source=ops.source, recipe_version=ops.version)
         shutdown_verified = bool(outcome.off and outcome.local)
         finished = _now_iso(self.clock)
         st.finish_attempt(aid, status="done", result=v.result, reasons=v.reasons, warnings=v.warnings, measurements=meas,

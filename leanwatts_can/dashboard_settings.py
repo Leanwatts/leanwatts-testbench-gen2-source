@@ -77,12 +77,34 @@ class DashboardSettings:
                         values[key] = data[key]
         return values
 
+    def _document(self):
+        path = self.folder / SETTINGS_FILE
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) and data.get("schema") == SETTINGS_SCHEMA else {}
+
+    def work_order_recipes(self):
+        """Station setting `work_order_recipes`: take the PDI recipe of a work order from Ops. Off unless switched on."""
+        return self._document().get("work_order_recipes") is True
+
+    def set_work_order_recipes(self, enabled):
+        """Switch `work_order_recipes` on or off, keeping the saved address and station."""
+        document = self._document()
+        document.update(schema=SETTINGS_SCHEMA, work_order_recipes=bool(enabled))
+        document.setdefault("base_url", "")
+        document.setdefault("station_name", "")
+        _atomic_write(self.folder / SETTINGS_FILE, json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8"))
+
     def save(self, *, base_url, station_name):
         """Save the address and station. The key is never part of this file."""
         base = checked_base_url(base_url, allow_loopback_http=self._allow_loopback_http)
         station = checked_station_name(station_name)
-        encoded = json.dumps({"schema": SETTINGS_SCHEMA, "base_url": base, "station_name": station},
-                             indent=2, ensure_ascii=False).encode("utf-8")
+        document = {"schema": SETTINGS_SCHEMA, "base_url": base, "station_name": station}
+        if self.work_order_recipes():
+            document["work_order_recipes"] = True
+        encoded = json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")
         _atomic_write(self.folder / SETTINGS_FILE, encoded)
 
     def save_api_key(self, api_key):

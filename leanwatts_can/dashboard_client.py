@@ -24,11 +24,12 @@ _ERROR_CODE = re.compile(r"[a-z_]{1,64}")
 class DashboardError(Exception):
     """kind is one of: auth, not_found, rejected, too_large, network, server."""
 
-    def __init__(self, kind, status, message):
+    def __init__(self, kind, status, message, code=""):
         super().__init__(message)
         self.kind = kind
         self.status = status
         self.message = message
+        self.code = code  # the dashboard's vetted error code (for example "no_recipe"), or ""
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -150,8 +151,10 @@ class DashboardClient:
             code, text = _error_info(exc, self._api_key)
             if status_errors and exc.code in status_errors:
                 kind, message = status_errors[exc.code]
-                raise DashboardError(kind, exc.code, message or text or "The dashboard refused the request.") from None
-            raise _status_error(exc.code, code, text) from None
+                raise DashboardError(kind, exc.code, message or text or "The dashboard refused the request.", code) from None
+            error = _status_error(exc.code, code, text)
+            error.code = code
+            raise error from None
         except (URLError, socket.timeout, OSError):
             raise DashboardError("network", None,
                                  "Could not reach the dashboard over HTTPS. Check this laptop's network connection.") from None
@@ -181,6 +184,11 @@ class DashboardClient:
 
     def work_orders(self):
         return self._request("GET", "/work-orders")
+
+    def work_order_recipe(self, ref):
+        """The PDI recipe an Ops admin assigned to one work order. A work order with none is DashboardError
+        kind "not_found" with code "no_recipe"."""
+        return self._request("GET", "/work-orders/" + self._ref(ref, "work order number") + "/recipe")
 
     def sign_off(self, ref, operator, note=None, station=None):
         """Close one work order. The Idempotency-Key depends only on the work order, so a retry (or a second

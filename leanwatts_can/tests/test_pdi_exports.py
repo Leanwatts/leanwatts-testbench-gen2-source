@@ -65,12 +65,13 @@ class ExcelTests(PdiTestCase):
         self.assertEqual(c["A3"]["text"], "DISPATCHED ON: 15-12-2026")
         self.assertEqual(c["A4"]["text"], "Charger specification:  57V 25A")
         merges = sorted(m.get("ref") for m in root.iter("{%s}mergeCell" % NS["m"]))
-        self.assertEqual(merges, ["A1:R1", "A2:R2", "A3:R3", "A4:R4"])
-        headers = [c[f"{col}5"]["text"] for col in "ABCDEFGHIJKLMNOPQR"]
+        self.assertEqual(merges, ["A1:S1", "A2:S2", "A3:S3", "A4:S4"])
+        headers = [c[f"{col}5"]["text"] for col in "ABCDEFGHIJKLMNOPQRS"]
         self.assertEqual(headers, exports.HEADERS)
-        self.assertEqual(len(headers), 18)
+        self.assertEqual(len(headers), 19)
+        self.assertEqual(headers[-1], "Session date and time")
         self.assertIn("Maximum Cut-Off Voltage ( V)", headers)
-        self.assertEqual(len(list(root.iter("{%s}col" % NS["m"]))), 18)
+        self.assertEqual(len(list(root.iter("{%s}col" % NS["m"]))), 19)
 
     def test_data_from_row_6_one_latest_row_per_serial_with_formulas(self):
         b, s, out = self.build()
@@ -166,8 +167,12 @@ class CsvTests(PdiTestCase):
         self.assertEqual(rows[1][h["Operator"]], "Test Operator (LW-131)")
         self.assertEqual(rows[1][h["Cutoff source"]], "Last stable loaded mean")
         rr = list(csv.reader(io.StringIO(rng.read_text(encoding="utf-8").lstrip("﻿"))))
-        self.assertEqual([r[4] for r in rr[1:]], ["0001", "0003"])  # tested positions only
-        self.assertEqual(rr[1][6], "PASS")
+        self.assertEqual(rr[0][2], "Session date and time")
+        self.assertEqual([r[5] for r in rr[1:]], ["0001", "0003"])  # tested positions only
+        self.assertEqual(rr[1][7], "PASS")
+        self.assertRegex(rr[1][2], r"^\d{2}-\d{2}-\d{4} \d{2}:\d{2}$")
+        self.assertEqual(rows[0][4], "Session date and time")
+        self.assertEqual(rows[1][h["Session date and time"]], rr[1][2])
 
     def test_csv_formula_injection_guard(self):
         out = exports._csv([["=cmd", "+1", "ok", 5, None]])

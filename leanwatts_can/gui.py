@@ -32,6 +32,7 @@ from .operator_signin import SignIn
 from .startup_gate import run_startup_gate
 from .update_settings import UpdateSettingsPage
 from .dashboard_client import DashboardError
+from .pdi.wo_recipe import OpsRecipeError
 from .auto_report import maybe_queue_report
 from .dashboard_settings import DashboardSettings
 from .dashboard_settings_page import DashboardSettingsPage
@@ -125,6 +126,8 @@ class CalibrationWindow(QMainWindow):
         self.pdi_page.fetch_worklist = self.fetch_worklist
         self.pdi_page.fetch_work_orders = self.fetch_work_orders
         self.pdi_page.fetch_pdi_results = self.fetch_pdi_results
+        self.pdi_page.fetch_work_order_recipe = self.fetch_work_order_recipe
+        self.pdi_page.work_order_recipes_enabled = self.dashboard_settings.work_order_recipes
         self.pdi_controller.retry_requested.connect(self.pdi_outbox_service.poll_now)
         self.pdi_outbox_service.retry_message.connect(self.pdi_page.show_sync_note)
         self.pdi_page.signin.changed.connect(self._pdi_signin_changed)
@@ -377,7 +380,8 @@ class CalibrationWindow(QMainWindow):
                                  eic_factory=EicAnalyzer,
                                  tool_version=VERSION, monitor_factory=self.legacy_page._monitor_factory)
         return PdiService(self.data_dir / "pdi", load_factory=MaynuoPdiLoad.for_port, reports_dir=reports,
-                          eic_factory=EicAnalyzer, tool_version=VERSION)
+                          eic_factory=EicAnalyzer, tool_version=VERSION,
+                          work_order_recipes=self.dashboard_settings.work_order_recipes)
 
     def _auto_report(self, session, serial):
         """Queue a finished unit's PASS/FAIL report for the dashboard (never raises; see auto_report.py)."""
@@ -401,6 +405,20 @@ class CalibrationWindow(QMainWindow):
             return self.dashboard_settings.client().pdi_results(wo_ref)
         except DashboardError as exc:
             raise ValueError(exc.message) from None
+
+    def fetch_work_order_recipe(self, wo_ref):
+        """Ops's PDI recipe for one work order (background job). Raises OpsRecipeError: no_recipe (none assigned),
+        unreachable (network, server error or Ops not set up), failed (Ops refused)."""
+        try:
+            client = self.dashboard_settings.client()
+        except ValueError as exc:
+            raise OpsRecipeError("unreachable", str(exc)) from None
+        try:
+            return client.work_order_recipe(wo_ref)
+        except DashboardError as exc:
+            if exc.code == "no_recipe":
+                raise OpsRecipeError("no_recipe", exc.message) from None
+            raise OpsRecipeError("unreachable" if exc.kind in ("network", "server") else "failed", exc.message) from None
 
     def fetch_work_orders(self):
         """The EoL work-order list for the dropdown. Runs on a background job; raises ValueError with a plain message."""

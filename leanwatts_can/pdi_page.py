@@ -14,7 +14,7 @@ from datetime import datetime
 from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt, Signal
 import time
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QComboBox, QDateEdit, QDialog, QGridLayout, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QSizePolicy, QListWidget, QTabBar, QTabWidget, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
@@ -31,6 +31,7 @@ from . import pdi_worklist
 from . import work_order_list as wol
 from .session_page import WorkOrderCombo, _FetchJob
 from .worklist import Worklist
+from .pdi import wo_recipe
 
 WORK_ORDER_TEXT = re.compile(r"WO-S[0-9]{5}", re.IGNORECASE)
 AUTO_LOAD_MS = 450  # wait for the operator to stop typing before asking Ops for the serials
@@ -423,7 +424,8 @@ class PdiReportsPage(QWidget):
         self.formats.addItem("Backup with all attempts (.json)", "backup")
         service = self.page.controller.service
         if getattr(service, "reports_dir", None):
-            self.location.setText(f"Report folder  ·  {service.report_folder(item['id'])}")
+            locate = getattr(service, "report_location", service.report_folder)
+            self.location.setText(f"Report folder  ·  {locate(item['id'])}")
 
     def save(self):
         if self.page.controller.busy or self.sessions.currentData() not in self.records:
@@ -437,6 +439,8 @@ class PdiPage(QWidget):
     _worklist_loaded = Signal(int, str, object, object, str)  # generation, reference, worklist, tested count, error
     _worklist_refreshed = Signal(object, str, str, str)  # new list, akasa serial, oem serial, error
     _orders_loaded = Signal(int, object, str)                 # generation, rows, note
+    _recipe_loaded = Signal(int, str, object, str)            # generation, reference, WorkOrderRecipe or None, message
+    _session_recipe_loaded = Signal(str, object, str, str)    # session id, WorkOrderRecipe or None, message, failure code
 
     def __init__(self, controller, client_provider, parent=None, data_dir=None):
         super().__init__(parent)
@@ -447,6 +451,17 @@ class PdiPage(QWidget):
         # fetch_work_orders() -> the dropdown list; fetch_pdi_results(wo_ref) -> Ops PDI results (optional, for the tested count).
         self.fetch_work_orders = None
         self.fetch_pdi_results = None
+        # Work-order recipes from Ops (station setting `work_order_recipes`, off by default, set by the app):
+        # work_order_recipes_enabled() -> bool; fetch_work_order_recipe(wo_ref) -> Ops JSON or raises wo_recipe.OpsRecipeError.
+        self.work_order_recipes_enabled = lambda: False
+        self.fetch_work_order_recipe = None
+        self._wo_recipe = None
+        self._wo_recipe_error = ""
+        self._wo_recipe_loading = False
+        self._records_ok = True  # False while the PDI records cannot be opened (set by refresh_start)
+        self._recipe_generation = 0
+        self._recipe_pool = QThreadPool(self)
+        self._recipe_pool.setMaxThreadCount(1)
         self._wo_cache = wol.WorkOrderCache(data_dir) if data_dir is not None else None
         self._worklist = None
         self._worklist_ref = ""
@@ -472,6 +487,8 @@ class PdiPage(QWidget):
         self.refresh_pending = False
         self._refresh_tried = None
         self._orders_loaded.connect(self._orders_done)
+        self._recipe_loaded.connect(self._recipe_done)
+        self._session_recipe_loaded.connect(self._session_recipe_done)
         self._load_ports = []
         self._eic_ports = []
         self._last_result = None
@@ -584,6 +601,23 @@ class PdiPage(QWidget):
         session.body.addLayout(form)
         self.worklist_status = caption("")
         session.body.addWidget(self.worklist_status)
+        self.recipe_panel = QWidget()
+        panel = QVBoxLayout(self.recipe_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.setSpacing(2)
+        self.recipe_title = QLabel("Recipe from Ops")
+        self.recipe_title.setStyleSheet("font-weight: 600;")
+        self.recipe_status = caption("")
+        self.recipe_grid_box = QWidget()
+        self.recipe_grid = QGridLayout(self.recipe_grid_box)
+        self.recipe_grid.setContentsMargins(0, 0, 0, 0)
+        self.recipe_grid.setHorizontalSpacing(14)
+        self.recipe_grid.setVerticalSpacing(1)
+        panel.addWidget(self.recipe_title)
+        panel.addWidget(self.recipe_status)
+        panel.addWidget(self.recipe_grid_box)
+        self.recipe_panel.hide()
+        session.body.addWidget(self.recipe_panel)
         actions = QHBoxLayout()
         self.start_session_button = QPushButton("START SESSION")
         self.start_session_button.setObjectName("Primary")
@@ -691,6 +725,9 @@ class PdiPage(QWidget):
         for button in (self.recipe_button_scan, self.range_button, self.export_button, self.save_exit_button, self.end_button):
             top.addWidget(button)
         session.body.addLayout(top)
+        self.scan_recipe_note = caption("")
+        self.scan_recipe_note.hide()
+        session.body.addWidget(self.scan_recipe_note)
         self.coverage_label = caption("")
         cover_row = QHBoxLayout()
         cover_row.addWidget(self.coverage_label, 1)
@@ -918,6 +955,8 @@ class PdiPage(QWidget):
             widget.setVisible(wo)
         self.worklist_status.setVisible(wo)
         self._apply_range_state()
+        self._refresh_recipe_panel()
+        self._apply_start_state()
         if self.variant == "baxy":
             self.mode_note.setText("OEM serial required. LW PDI reports are saved locally for this variant.")
             return
@@ -942,6 +981,7 @@ class PdiPage(QWidget):
         self.serial_tabs.setCurrentIndex(0)
         self.scan_status.setText("Scan OEM for CAN verification." if self.variant == "baxy" else "Scan OEM to start. If using an AKASA label, scan it first.")
         self.session_title.setText(self._title(session))
+        self._show_scan_recipe(session)
         self._reset_result()
         self._reset_phases()
         self.refresh_session()
@@ -972,9 +1012,11 @@ class PdiPage(QWidget):
         service = self.controller.service
         if service is None:
             self.set_banner("The PDI records could not be opened: " + self.controller.service_error)
+            self._records_ok = False
             self.start_session_button.setEnabled(False)
             return
-        self.start_session_button.setEnabled(True)
+        self._records_ok = True
+        self._apply_start_state()
         try:
             sessions = service.list_sessions()
             interrupted = service.interrupted_attempts()
@@ -1097,6 +1139,10 @@ class PdiPage(QWidget):
         if text == self._last_wo_text:
             return  # nothing actually changed (a list refresh must not restart the download)
         self._last_wo_text = text
+        self._wo_recipe, self._wo_recipe_error, self._wo_recipe_loading = None, "", False
+        self._recipe_generation += 1  # a recipe answer for the old text no longer applies
+        self._refresh_recipe_panel()
+        self._apply_start_state()
         if self._worklist is not None and text != self._worklist_ref:
             self._worklist = None
         self._worklist_generation += 1  # an answer for the old text no longer applies
@@ -1144,6 +1190,7 @@ class PdiPage(QWidget):
         if not reference:
             self.worklist_status.setText("Enter a work order number first.")
             return
+        self._load_wo_recipe(reference)
         if self.fetch_worklist is None:
             self._worklist = None
             self.worklist_status.setText("Ops is not set up on this station (Settings > Dashboard), so a work-order "
@@ -1335,13 +1382,20 @@ class PdiPage(QWidget):
                                          "start. Press Reload serials, or use Individual test.")
                 return
             worklist = self._worklist.to_dict()
+        extra = {}
+        if self._wo_recipe_active():
+            found = self._wo_recipe
+            if found is None or found.work_order != reference:
+                self.start_error.setText(self._recipe_block_text(reference))
+                return
+            extra["wo_recipe"] = found
         first, last = self.first_spin.value(), self.last_spin.value()
         if first > last:
             self.start_error.setText("The first position must not be above the last.")
             return
         try:
             self.controller.open_session(mode=mode, work_order=reference, first=first, last=last,
-                                         operator=self.signin.operator, worklist=worklist)
+                                         operator=self.signin.operator, worklist=worklist, **extra)
         except ValueError as exc:
             self.start_error.setText(str(exc))
             return
@@ -1372,6 +1426,166 @@ class PdiPage(QWidget):
                 self.controller.resume_session(session_id, take_over=True)
         except ValueError as exc:
             self.start_error.setText(str(exc))
+            return
+        session = self.controller.session
+        service = self.controller.service
+        if (session is not None and getattr(session, "mode", "") == "wo" and getattr(service, "work_order_recipes_enabled", None)
+                and service.work_order_recipes_enabled()):
+            self._refresh_session_recipe(session)
+            return
+        self._show_scan()
+
+    # ------------------------------------------------------------------ work-order recipe from Ops
+    def _wo_recipe_active(self):
+        """True when this work-order run takes its recipe from Ops (station setting on, AKASA variant, work-order mode)."""
+        try:
+            on = bool(self.work_order_recipes_enabled())
+        except Exception:
+            on = False
+        return on and self.variant == "akasa" and self.mode == "wo"
+
+    @staticmethod
+    def _when(stamp):
+        try:
+            moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            return moment.astimezone().strftime("%d-%m-%Y %H:%M")
+        except ValueError:
+            return str(stamp or "")
+
+    def _recipe_block_text(self, reference=""):
+        if self._wo_recipe_error:
+            return self._wo_recipe_error
+        if self._wo_recipe_loading:
+            return "Ops is still sending this work order's recipe. Wait a moment."
+        return "Pick a work order. Its recipe comes from Ops."
+
+    def _load_wo_recipe(self, reference):
+        """Ask Ops for the work order's recipe on a worker (or use the saved copy when Ops cannot be reached)."""
+        if not self._wo_recipe_active():
+            return
+        service = self.controller.service
+        self._recipe_generation += 1
+        generation = self._recipe_generation
+        self._wo_recipe, self._wo_recipe_error = None, ""
+        if service is None or not hasattr(service, "resolve_work_order_recipe"):
+            self._wo_recipe_error = "The PDI records could not be opened, so the recipe cannot be loaded."
+            self._refresh_recipe_panel()
+            self._apply_start_state()
+            return
+        self._wo_recipe_loading = True
+        self._refresh_recipe_panel()
+        self._apply_start_state()
+        fetch = self.fetch_work_order_recipe or self._no_ops_recipe
+
+        def work():
+            return service.resolve_work_order_recipe(reference, fetch)
+
+        def deliver(result, error):
+            self._recipe_loaded.emit(generation, reference, result, error)
+
+        self._recipe_pool.start(_FetchJob(work, deliver))
+
+    @staticmethod
+    def _no_ops_recipe(reference):
+        raise wo_recipe.OpsRecipeError("unreachable", "Ops is not set up on this station.")
+
+    def _recipe_done(self, generation, reference, found, error):
+        if generation != self._recipe_generation or self._closing:
+            return
+        self._wo_recipe_loading = False
+        self._wo_recipe, self._wo_recipe_error = (found, "") if found is not None else (None, error or "The recipe could not be loaded.")
+        self._refresh_recipe_panel()
+        self._apply_start_state()
+
+    def _refresh_recipe_panel(self):
+        active = self._wo_recipe_active()
+        self.recipe_panel.setVisible(active)
+        self.recipe_button.setVisible(not active)  # a work-order run has no recipe editing; Ops owns the recipe
+        if not active:
+            return
+        found = self._wo_recipe
+        self.recipe_grid_box.setVisible(found is not None)
+        self.recipe_title.setText(found.label() if found is not None else "Recipe from Ops")
+        self.recipe_status.setStyleSheet("")
+        if found is not None:
+            note = f"Version {found.version} · uploaded {self._when(found.uploaded_at)}" if found.uploaded_at else f"Version {found.version}"
+            self.recipe_status.setText(note + " · read only")
+            while self.recipe_grid.count():
+                item = self.recipe_grid.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            for index, (label, value) in enumerate(found.rows()):
+                row, col = divmod(index, 2)
+                self.recipe_grid.addWidget(QLabel(label), row, col * 2)
+                self.recipe_grid.addWidget(QLabel(value), row, col * 2 + 1)
+        elif self._wo_recipe_loading:
+            self.recipe_status.setText(f"Asking Ops for the recipe of {self.work_order.text().strip().upper()}…")
+        elif self._wo_recipe_error:
+            self.recipe_status.setText(self._wo_recipe_error)
+            self.recipe_status.setStyleSheet(f"color: {theme.DANGER};")
+        else:
+            self.recipe_status.setText("Pick a work order. Its recipe comes from Ops.")
+
+    def _apply_start_state(self):
+        """START SESSION is off while a test runs, when the records cannot open, or when a work-order run has no usable
+        recipe from Ops."""
+        blocked = self._wo_recipe_active() and self._wo_recipe is None
+        ready = self._records_ok and not self.controller.busy and not blocked
+        self.start_session_button.setEnabled(ready)
+        self.start_session_button.setToolTip(self._recipe_block_text() if blocked else "")
+
+    def _show_scan_recipe(self, session):
+        service = self.controller.service
+        enabled = getattr(service, "work_order_recipes_enabled", None)
+        ops_run = getattr(session, "mode", "") == "wo" and bool(enabled and enabled())
+        found = session.wo_recipe if ops_run else None
+        self.recipe_button_scan.setVisible(not ops_run)  # Ops owns a work-order run's recipe: no editing here
+        self.scan_recipe_note.setVisible(found is not None)
+        if found is not None:
+            self.scan_recipe_note.setText(f"{found.label()} · version {found.version}")
+
+    def _refresh_session_recipe(self, session):
+        """A resumed work-order session: refresh its recipe from Ops, or keep the one saved with the session."""
+        service = self.controller.service
+        fetch = self.fetch_work_order_recipe or self._no_ops_recipe
+        reference, session_id = session.work_order, session.id
+        self.start_error.setText(f"Asking Ops for the recipe of {reference}…")
+        self.resume_button.setEnabled(False)
+
+        def work():
+            try:
+                return service.resolve_work_order_recipe(reference, fetch)
+            except wo_recipe.RecipeUnavailable as exc:
+                return exc  # keep the failure category: only "offline" may fall back to the pinned recipe
+
+        def deliver(result, error):
+            if isinstance(result, wo_recipe.RecipeUnavailable):
+                self._session_recipe_loaded.emit(session_id, None, result.message, result.code)
+            else:
+                self._session_recipe_loaded.emit(session_id, result, error, "failed" if error else "")
+
+        self._recipe_pool.start(_FetchJob(work, deliver))
+
+    def _session_recipe_done(self, session_id, found, error, code=""):
+        self.resume_button.setEnabled(not self.controller.busy)
+        session = self.controller.session
+        if self._closing or session is None or session.id != session_id:
+            return
+        self.start_error.clear()
+        if found is not None:
+            session.set_wo_recipe(found)
+        elif code == "offline" and session.wo_recipe is not None:
+            # Ops could not be reached (connectivity only): keep the recipe saved with this session.
+            self._show_scan()
+            self.scan_recipe_note.setVisible(True)
+            self.scan_recipe_note.setText(
+                f"Ops not reachable: using the recipe saved with this session · version {session.wo_recipe.version}")
+            return
+        else:
+            # Ops answered "no recipe", sent a recipe that cannot be used, refused the request, or something
+            # unexpected went wrong. Ops is the authority: do not carry on with the pinned recipe.
+            self.controller.pause_session()
+            self.start_error.setText(error or "The recipe could not be loaded.")
             return
         self._show_scan()
 
@@ -1599,9 +1813,9 @@ class PdiPage(QWidget):
         for widget in (self.start_button, self.akasa_serial, self.oem_serial, self.range_button, self.export_button,
                        self.save_exit_button, self.end_button, self.recipe_button_scan):
             widget.setEnabled(not active)
-        for widget in (self.start_session_button, self.resume_button, self.import_button, self.recipe_button,
-                       self.check_button, self.download_button):
+        for widget in (self.resume_button, self.import_button, self.recipe_button, self.check_button, self.download_button):
             widget.setEnabled(not active)
+        self._apply_start_state()
         if not active and self.stack.currentIndex() == 0:
             self.signin.set_locked(False)
 

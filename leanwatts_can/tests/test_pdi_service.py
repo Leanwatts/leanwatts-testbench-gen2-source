@@ -22,9 +22,9 @@ class SessionTests(PdiTestCase):
         self.assertFalse(b.svc.report_error)
         folder = b.svc.report_folder(s.id)
         base = b.svc.report_basename(s.id)
-        self.assertRegex(base, r"^[A-Za-z0-9_-]+_\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(base, "WO-S00479-1")  # one folder and one set of files per work order
         self.assertEqual(folder.parent, b.svc.reports_dir)
-        self.assertEqual({p.name for p in folder.iterdir()}, {f"{base}_Full.csv", f"{base}_Range.csv", f"{base}_AKASA.xlsx"})
+        self.assertEqual({p.name for p in folder.iterdir()}, {f"{base}_Full.csv", f"{base}_Range.csv", f"{base}_AKASA.xlsx", "_backup"})
         import csv
         with (folder / f"{base}_Full.csv").open(encoding="utf-8-sig", newline="") as stream:
             self.assertEqual(len(list(csv.DictReader(stream))), 2)
