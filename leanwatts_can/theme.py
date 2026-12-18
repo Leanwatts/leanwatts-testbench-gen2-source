@@ -289,6 +289,27 @@ def pill(text: str, color: str, size: int = 13) -> QLabel:
     return lbl
 
 
+# ------------------------------------------------------------------ size system (pixels; operators read from a distance)
+FONT_BODY = 16      # running text, form rows, status lines
+FONT_LABEL = 15     # card captions, units, hints: nothing the operator must read is smaller
+FONT_NOTICE = 16    # error / warning boxes: bold, boxed, wrapped, never elided
+FONT_VALUE = 30     # numbers on the AC reading tiles
+FONT_RESULT = 20    # the value line of a stage card or a final-value chip
+FONT_STATUS = 20    # one-line status text
+FONT_BANNER = 26    # PASS / FAIL banner
+STAGE_CARD_H = 76   # every stage card is exactly this tall
+CHIP_H = 36         # every final-value chip is exactly this tall
+READING_TILE_MIN_H = 84   # AC reading tiles: equal height, never collapse
+HERO_PX = 56        # the two big live readings (V, A)
+HERO_MIN_H = 102    # their floor, so the number is never cut at 1280x720
+
+
+def notice_css(color: str) -> str:
+    """Boxed, high-contrast message: tinted fill, coloured border, bold text at FONT_NOTICE."""
+    return (f"color: {color}; font-size: {FONT_NOTICE}px; font-weight: 700; background: {rgba(color, 0.12)}; "
+            f"border: 1px solid {color}; border-radius: 10px; padding: 8px 12px;")
+
+
 def pill_css(color: str, alpha: float = 0.14, size: int = 12) -> str:
     return (
         f"background: {rgba(color, alpha)}; color: {color}; border-radius: 11px; "
@@ -357,6 +378,36 @@ class Card(QFrame):
             self.body.addLayout(row)
 
 
+class NoticeLabel(QLabel):
+    """An error or warning message: boxed in the status colour, wrapped, at least FONT_NOTICE px, never elided.
+
+    kind is "danger" or "warning" (a theme colour name). The label hides itself while it has no text, so an
+    empty message leaves no empty box. set_kind switches the colour; kind "plain" drops the box (status text)."""
+
+    def __init__(self, kind: str = "danger", text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setMinimumWidth(0)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.set_kind(kind)
+        self.setVisible(bool(text))
+
+    def set_kind(self, kind: str) -> None:
+        self._kind = kind
+        if kind == "plain":
+            self.setStyleSheet(f"color: {TEXT2}; font-size: {FONT_LABEL}px; background: transparent; border: none; padding: 0;")
+        else:
+            self.setStyleSheet(notice_css({"danger": DANGER, "warning": WARNING}.get(kind, DANGER)))
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt name)
+        super().setText(text)
+        self.setVisible(bool(text))
+
+    def clear(self) -> None:
+        super().clear()
+        self.setVisible(False)
+
+
 class Tile(QFrame):
     """Stat tile: caption, big tabular value and unit (live charger values)."""
 
@@ -404,13 +455,13 @@ class PillDelegate(QStyledItemDelegate):
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
         text = str(index.data() or "")
         color = status_color(key)
-        f = ui_font(12, QFont.Weight.DemiBold)
+        f = ui_font(14, QFont.Weight.DemiBold)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setFont(f)
         w = painter.fontMetrics().horizontalAdvance(text) + 22
         r = option.rect  # type: ignore[attr-defined]
-        h = 22.0
+        h = 26.0
         rect = QRectF(r.x() + 4, r.y() + (r.height() - h) / 2, min(w, r.width() - 8), h)
         bg = QColor(color)
         bg.setAlphaF(0.14)
@@ -470,7 +521,7 @@ def style_plot(pw: object) -> None:
 def _build_stylesheet():
     return f"""
 * {{ font-family: "{UI_FONT}"; }}
-QWidget {{ color: {TEXT}; font-size: 14px; }}
+QWidget {{ color: {TEXT}; font-size: {FONT_LABEL}px; }}
 QMainWindow, QDialog, QWidget#Root {{ background: {BG_WINDOW}; }}
 QToolTip {{ background: {BG_INPUT}; color: {TEXT}; border: 1px solid {BORDER_INPUT}; padding: 6px; }}
 
@@ -482,11 +533,11 @@ QLabel#TitleMeta {{ color: {TEXT2}; font-weight: 400; }}
 QFrame#Card {{ background: {BG_CARD}; border: 1px solid {BORDER_CARD}; border-radius: 18px; }}
 QFrame#Card QLabel {{ background: transparent; }}
 QLabel#CardTitle {{ font-size: 16px; font-weight: 600; }}
-QLabel#CardNote, QLabel#Caption {{ color: {TEXT2}; font-size: 13px; }}
+QLabel#CardNote, QLabel#Caption {{ color: {TEXT2}; font-size: {FONT_LABEL}px; }}
 QLabel#Muted {{ color: {MUTED}; }}
 QFrame#Tile {{ background: {BG_INPUT}; border: none; border-radius: 14px; }}
-QLabel#TileCaption {{ color: {TEXT2}; font-size: 13px; }}
-QLabel#TileValue {{ font-size: 24px; }}
+QLabel#TileCaption {{ color: {TEXT2}; font-size: {FONT_LABEL}px; }}
+QLabel#TileValue {{ font-size: {FONT_VALUE}px; }}
 QLabel#TileValueBig {{ font-size: 36px; }}
 QLabel#TileUnit {{ color: {TEXT2}; font-size: 15px; padding-bottom: 4px; }}
 
@@ -568,7 +619,7 @@ QSplitter::handle {{ background: transparent; }}
     color: {DATA}; }}
 QLabel#Banner {{ font-size: 44px; font-weight: 600; border-radius: 18px; padding: 10px; }}
 QLabel#ManualBanner {{ {pill_css(WARNING, 0.16, 16)} border-radius: 14px; padding: 10px 16px; }}
-QLabel#StatusText {{ font-size: 18px; font-weight: 600; color: {TEXT2}; }}
+QLabel#StatusText {{ font-size: {FONT_STATUS}px; font-weight: 600; color: {TEXT2}; }}
 QMessageBox QLabel {{ color: {TEXT}; }}
 """
 
