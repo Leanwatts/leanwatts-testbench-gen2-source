@@ -440,7 +440,7 @@ class PdiPage(QWidget):
     _worklist_refreshed = Signal(object, str, str, str)  # new list, akasa serial, oem serial, error
     _orders_loaded = Signal(int, object, str)                 # generation, rows, note
     _recipe_loaded = Signal(int, str, object, str)            # generation, reference, WorkOrderRecipe or None, message
-    _session_recipe_loaded = Signal(str, object, str)         # session id, WorkOrderRecipe or None, message
+    _session_recipe_loaded = Signal(str, object, str, str)    # session id, WorkOrderRecipe or None, message, failure code
 
     def __init__(self, controller, client_provider, parent=None, data_dir=None):
         super().__init__(parent)
@@ -1553,14 +1553,20 @@ class PdiPage(QWidget):
         self.resume_button.setEnabled(False)
 
         def work():
-            return service.resolve_work_order_recipe(reference, fetch)
+            try:
+                return service.resolve_work_order_recipe(reference, fetch)
+            except wo_recipe.RecipeUnavailable as exc:
+                return exc  # keep the failure category: only "offline" may fall back to the pinned recipe
 
         def deliver(result, error):
-            self._session_recipe_loaded.emit(session_id, result, error)
+            if isinstance(result, wo_recipe.RecipeUnavailable):
+                self._session_recipe_loaded.emit(session_id, None, result.message, result.code)
+            else:
+                self._session_recipe_loaded.emit(session_id, result, error, "failed" if error else "")
 
         self._recipe_pool.start(_FetchJob(work, deliver))
 
-    def _session_recipe_done(self, session_id, found, error):
+    def _session_recipe_done(self, session_id, found, error, code=""):
         self.resume_button.setEnabled(not self.controller.busy)
         session = self.controller.session
         if self._closing or session is None or session.id != session_id:
@@ -1568,12 +1574,19 @@ class PdiPage(QWidget):
         self.start_error.clear()
         if found is not None:
             session.set_wo_recipe(found)
-        elif session.wo_recipe is None:
+        elif code == "offline" and session.wo_recipe is not None:
+            # Ops could not be reached (connectivity only): keep the recipe saved with this session.
+            self._show_scan()
+            self.scan_recipe_note.setVisible(True)
+            self.scan_recipe_note.setText(
+                f"Ops not reachable: using the recipe saved with this session · version {session.wo_recipe.version}")
+            return
+        else:
+            # Ops answered "no recipe", sent a recipe that cannot be used, refused the request, or something
+            # unexpected went wrong. Ops is the authority: do not carry on with the pinned recipe.
             self.controller.pause_session()
             self.start_error.setText(error or "The recipe could not be loaded.")
             return
-        else:
-            self.set_banner(f"{error} Using the recipe saved with this session (version {session.wo_recipe.version}).")
         self._show_scan()
 
     def _import_backup(self):

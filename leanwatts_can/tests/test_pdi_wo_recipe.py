@@ -449,5 +449,52 @@ class StartScreenTests(PdiTestCase):
         self.assertEqual(self.controller.session.wo_recipe.version, 5)  # kept; Ops could not be reached
 
 
+    # ---- resume: Ops is the authority; only a connectivity failure may reuse the recipe pinned to the session
+    def _resume_with(self, answer, *, saved_copy=True):
+        self.build()
+        self.pick()
+        self.page._start_session()
+        self.page._save_exit()
+        if not saved_copy:
+            self.page.controller.service.store.set_meta(wr.cache_key(self.ops.asked[-1]), "")  # the work order that was picked
+        self.ops.answer = answer
+        self.page.refresh_start()
+        self.page._resume()
+        self.assertTrue(wait_for(self.app, lambda: "Asking Ops" not in self.page.start_error.text()))
+
+    def _assert_resume_blocked(self, expected_text):
+        self.assertIsNone(self.controller.session)             # the session was paused, not carried on
+        self.assertNotEqual(self.page.stack.currentIndex(), 1)  # not on the scan screen
+        self.assertIn(expected_text, self.page.start_error.text())
+        self.assertTrue(self.page.resume_button.isEnabled())
+
+    def test_resume_is_blocked_when_ops_says_no_recipe_is_assigned(self):
+        self._resume_with(wr.OpsRecipeError("no_recipe", "none"))
+        self._assert_resume_blocked("No recipe is assigned to this work order")
+
+    def test_resume_is_blocked_when_ops_sends_a_recipe_that_cannot_be_used(self):
+        self._resume_with(payload(version=7, count=99))
+        self._assert_resume_blocked("cannot be used")
+
+    def test_resume_is_blocked_when_ops_refuses_the_request(self):
+        self._resume_with(wr.OpsRecipeError("failed", "access refused"))
+        self._assert_resume_blocked("Ops would not give the recipe")
+
+    def test_resume_is_blocked_on_an_unexpected_error(self):
+        self._resume_with(RuntimeError("boom"))
+        self._assert_resume_blocked("boom")
+
+    def test_resume_offline_without_a_saved_copy_keeps_the_pinned_recipe(self):
+        self._resume_with(wr.OpsRecipeError("unreachable", "down"), saved_copy=False)
+        self.assertTrue(wait_for(self.app, lambda: self.controller.session is not None and self.page.stack.currentIndex() == 1))
+        self.assertEqual(self.controller.session.wo_recipe.version, 3)
+        self.assertIn("Ops not reachable: using the recipe saved with this session", self.page.scan_recipe_note.text())
+
+    def test_resume_offline_with_a_saved_copy_uses_it(self):
+        self._resume_with(wr.OpsRecipeError("unreachable", "down"))
+        self.assertTrue(wait_for(self.app, lambda: self.controller.session is not None and self.page.stack.currentIndex() == 1))
+        self.assertEqual(self.controller.session.wo_recipe.source, wr.SOURCE_CACHED)
+
+
 if __name__ == "__main__":
     unittest.main()
