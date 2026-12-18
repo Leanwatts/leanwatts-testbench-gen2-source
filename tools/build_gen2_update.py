@@ -42,6 +42,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.15
+- PDI screen: the open-circuit voltage card now shows the accepted value as soon as that test passes and keeps it while the later tests run. It used to show a different, live value until the whole run finished.
+- PDI screen: the stage cards and reading tiles are the same size, and error messages are larger, bold and boxed instead of fine print.
+- Serial details: double-click a serial in the Tested list (or select it and press "Details of selected serial") to see its result, attempts, readings, graph, log and suggested next steps in one window. The suggestions are automatic hints, not a diagnosis.
+- Debug reports: "Report a problem" on the PDI screen and "Send debug report" in Settings > Dashboard send a note, the app log and the open serial's readings to Ops, or save them as a zip file. API keys and passwords are removed first. The app now keeps a rolling log file in its data folder.
+
 WHAT IS NEW IN 1.2.14
 - Sign-in: pressing Enter after typing the employee number and password now signs in. It used to close the window.
 - PDI reports: one folder per work order, Reports/<work order>/, with one copy each of the Full, Range and AKASA files covering every session, and a new "Session date and time" column. Rolling backups are kept in the _backup folder. Individual tests go to Reports/Individual/<date>/. Folders made by earlier versions are left as they are.

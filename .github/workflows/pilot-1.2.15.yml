@@ -1,10 +1,10 @@
-name: Pre-release 1.2.14
-# Builds 1.2.14 from this commit on top of the published 1.2.13 installer (its SHA-256 is
+name: Pre-release 1.2.15
+# Builds 1.2.15 from this commit on top of the published 1.2.14 installer (its SHA-256 is
 # pinned in tools/package_station.py) and publishes it as a PRE-RELEASE only. It is never
 # Latest, so the production update feed (releases/latest) does not change.
 on:
   push:
-    branches: [build/station-1.2.14-rc1]
+    branches: [build/station-1.2.15-rc1]
 permissions:
   contents: write
 jobs:
@@ -18,17 +18,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Fetch exact base installer (1.2.13)
+      - name: Fetch exact base installer (1.2.14)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v1.2.13 --repo "$env:GITHUB_REPOSITORY" --pattern Leanwatts-Testbench-Gen2-Setup-1.2.13.exe --output base.exe
+        run: gh release download v1.2.14 --repo "$env:GITHUB_REPOSITORY" --pattern Leanwatts-Testbench-Gen2-Setup-1.2.14.exe --output base.exe
       - name: Build and verify packages
         run: python tools/package_station.py base.exe candidate
       - name: Check the build is what we mean to publish
         shell: bash
         run: |
           set -euo pipefail
-          test "$(python -c "import json;print(json.load(open('candidate/update-manifest.json'))['version'])")" = "1.2.14"
+          test "$(python -c "import json;print(json.load(open('candidate/update-manifest.json'))['version'])")" = "1.2.15"
           ls -l candidate
       - name: Publish as a pre-release, not Latest
         env:
@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create v1.2.14-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "1.2.14 pre-release | sign-in fix, work order folders, Ops recipes" \
-            --notes "Bench validation pending. Not the production update. Changes from 1.2.13: pressing Enter at sign-in signs in; one report folder per work order with a Session date and time column; optional work order recipes from Ops, off by default. To test, extract the local ZIP on one station on 1.2.13 and select its EXE in Settings, Software Updates, Install local test update." \
+          gh release create v1.2.15-rc.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "1.2.15 pre-release | OCV card, sizing, serial details, debug reports" \
+            --notes "Bench validation pending. Not the production update. Changes from 1.2.14: the OCV card keeps its accepted value; even card sizing and readable errors; per-serial detail window; Send debug report (the Ops debug-reports endpoint is live). To test, extract the local ZIP on one station on 1.2.14 and select its EXE in Settings, Software Updates, Install local test update." \
             candidate/*.exe candidate/*.exe.sha256 candidate/*-local.zip candidate/*-local.zip.sha256 candidate/update-manifest.json candidate/build-summary.json
