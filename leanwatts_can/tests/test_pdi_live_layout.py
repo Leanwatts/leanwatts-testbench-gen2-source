@@ -166,8 +166,8 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertEqual(tiles["ac_v"].value.text(), "—")
         self.assertEqual(tiles["pf"].value.text(), "—")
 
-    def test_hero_value_is_about_84_px(self):
-        self.assertIn("84px", self.page.reading_tiles["v"].value.styleSheet())
+    def test_hero_value_uses_the_theme_hero_size(self):  # was 84 px; the shared size system sets it to theme.HERO_PX
+        self.assertIn(f"{theme.HERO_PX}px", self.page.reading_tiles["v"].value.styleSheet())
 
     # ---- trace
     def test_trace_buffer_is_bounded_and_ignores_empty_points(self):
