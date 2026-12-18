@@ -1,0 +1,56 @@
+name: Publish verified 1.2.15
+# Promotes the 1.2.15 pre-release to Latest: re-publishes the SAME files, checked against
+# pinned SHA-256 values, under the tag v1.2.15. Fails before publishing if anything differs.
+# Run it only after the pre-release has been installed and checked on a bench station.
+on:
+  push:
+    branches: [build/publish-1.2.15]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the starting state
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.14
+          test "$(gh api repos/$GH_REPO/releases/tags/v1.2.15-rc.1 --jq .prerelease)" = true
+          test "$(gh api repos/$GH_REPO/releases/tags/v1.2.15-rc.1 --jq .target_commitish)" = 1d7d3a69f17958468a38ef7abfe778a0a14b8749
+      - name: Download the pre-release files and verify each SHA-256
+        run: |
+          set -euo pipefail
+          mkdir stage && cd stage
+          gh release download v1.2.15-rc.1 --repo "$GH_REPO"
+          cat > hashes <<'HASHES'
+          da6257a996b27a6c8d32e55c5bde6a04b2fd5349997a99c3df14d966739cc2b5  build-summary.json
+          ab4d60accc711c091699ba8aadc01cd33feb51c794b0a002a6fa88ebcc831430  Leanwatts-Testbench-Gen2-Setup-1.2.15.exe
+          7183ee3639d972e185a82bb365d846ac9060bdf1e5a5617047672f691165aaa4  Leanwatts-Testbench-Gen2-Setup-1.2.15.exe.sha256
+          cadbbea49ef533959f2f013c96c67519314809b245ab80a122913059140f18b7  Leanwatts-Testbench-Gen2-Update-1.2.14-to-1.2.15-local.zip
+          74f53d8d441a6d7c84ae2b35effb87d8f1d9fe98244c755e48dcca1dc866a4cd  Leanwatts-Testbench-Gen2-Update-1.2.14-to-1.2.15-local.zip.sha256
+          54d310c6d78cb2110d5361239544bbccbe27f9d793112a7eb6bd832f7d7c7f4d  Leanwatts-Testbench-Gen2-Update-1.2.14-to-1.2.15.exe
+          56fa092ce4f2f5e5c2e7ed71630a7932042f15008be330332717c0ec9ae67318  Leanwatts-Testbench-Gen2-Update-1.2.14-to-1.2.15.exe.sha256
+          e40066619b1d81f7afbdeb277fba3bd4ecb5d5e6810010d5763d104b66e27497  update-manifest.json
+          HASHES
+          sed -i 's/^ *//' hashes
+          sha256sum -c hashes
+          test "$(ls | grep -vc '^hashes$')" = 8
+      - name: Publish v1.2.15 as Latest
+        run: |
+          set -euo pipefail
+          cd stage
+          SHA="$(gh api repos/$GH_REPO/releases/tags/v1.2.15-rc.1 --jq .target_commitish)"
+          gh release create v1.2.15 --repo "$GH_REPO" --target "$SHA" --latest \
+            --title "1.2.15 | OCV card, sizing, serial details, debug reports" \
+            --notes "The OCV card keeps its accepted value while the later tests run. Stage cards and reading tiles are the same size, and error messages are larger and boxed. Double-click a serial in the Tested list for its result, attempts, readings, graph, log and suggested next steps. Report a problem and Send debug report send a note, the app log and the open serial's readings to Ops, or save them as a zip; keys and passwords are removed first. Stations on 1.2.14: Check for updates, or run the small update EXE." \
+            $(ls | grep -v '^hashes$')
+      - name: Verify what a station would see
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.15
+          curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update-manifest.json" -o m.json
+          test "$(sha256sum m.json | cut -d' ' -f1)" = e40066619b1d81f7afbdeb277fba3bd4ecb5d5e6810010d5763d104b66e27497
