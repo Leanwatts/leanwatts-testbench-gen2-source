@@ -290,6 +290,30 @@ class ClientAndSettingTests(unittest.TestCase):
             self.assertEqual(settings.settings()["base_url"], "https://ops.example.com")
 
 
+class SettingsPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_checkbox_switches_the_setting_only_when_approved(self):
+        from leanwatts_can.dashboard_settings_page import DashboardSettingsPage
+        with tempfile.TemporaryDirectory() as folder:
+            settings = DashboardSettings(folder)
+            allowed = [False]
+            page = DashboardSettingsPage(settings, can_configure_recipes=lambda: allowed[0])
+            self.addCleanup(page.dispose)
+            self.assertFalse(page.recipes_box.isChecked())
+            page.recipes_box.click()  # refused: not approved
+            self.assertFalse(settings.work_order_recipes())
+            self.assertFalse(page.recipes_box.isChecked())
+            allowed[0] = True
+            page.recipes_box.click()
+            self.assertTrue(settings.work_order_recipes())
+            again = DashboardSettingsPage(settings)
+            self.addCleanup(again.dispose)
+            self.assertTrue(again.recipes_box.isChecked())
+
+
 def wait_for(app, condition, timeout=5.0):
     end = time.time() + timeout
     while time.time() < end:
