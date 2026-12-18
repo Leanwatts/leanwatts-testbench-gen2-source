@@ -501,6 +501,7 @@ class PdiPage(QWidget):
         self._build(client_provider)
         controller.phase.connect(self._on_phase)
         controller.final.connect(self._on_final)
+        self.serial_report_requested.connect(self._report_serial_problem)
         controller.reading.connect(self._on_reading)
         controller.log.connect(self._on_log)
         controller.prompt.connect(self._on_prompt)
@@ -1874,6 +1875,10 @@ class PdiPage(QWidget):
 
     def _report_problem(self):
         debug_report_dialog.open_from_pdi(self)
+
+    def _report_serial_problem(self, context):
+        """The per-serial window's \"Report a problem about this serial\": the debug report, scoped to that serial."""
+        debug_report_dialog.open_from_pdi(self, context=dict(context or {}))
 
     def _on_log(self, text):
         applog.onscreen(text)
