@@ -83,6 +83,34 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertEqual(page.phase_tiles["ocv"].result.text(), "56.560 V")
         self.assertEqual(page.phase_tiles["v53"].state, "WAITING")
 
+    def test_ocv_card_keeps_the_accepted_value_while_the_later_tests_run(self):
+        """The OCV card shows the accepted (stable average) value as soon as the stage is done, and the
+        readings of the loaded stages must never overwrite it."""
+        page = self.page
+        page._on_phase("ocv", "running")
+        for volts in (57.031, 57.034, 57.036, 57.040, 57.044):   # live open-circuit samples; the last one is not the accepted value
+            page._on_reading({"v": volts, "a": 0.0})
+        page._on_final("ocv", 57.037)                              # the engine's accepted average
+        page._on_phase("ocv", "done")
+        self.assertEqual(page.phase_tiles["ocv"].result.text(), "57.037 V")
+        page._on_reading({"v": 56.20, "a": 0.4})                   # readings while the load is switched on, before test 2 starts
+        self.assertEqual(page.phase_tiles["ocv"].result.text(), "57.037 V")
+        for name, volts, amps in (("cv53", 53.0, 24.8), ("cv55", 55.0, 24.9), ("cutoff", 56.9, 0.1)):
+            page._on_phase(name, "running")
+            page._on_reading({"v": volts, "a": amps})
+            self.assertEqual(page.phase_tiles["ocv"].result.text(), "57.037 V", name)
+            page._on_phase(name, "done")
+        page._on_finished(self.result("PASS"), "")
+        self.assertEqual(page.phase_tiles["ocv"].result.text(), "56.560 V")  # the final value is the attempt's recorded OCV
+
+    def test_ocv_card_is_not_changed_by_readings_between_ocv_and_the_next_test(self):
+        page = self.page
+        page._on_phase("ocv", "running")
+        page._on_reading({"v": 57.0, "a": 0.0})
+        page._on_phase("ocv", "done")
+        page._on_reading({"v": 12.3, "a": 0.0})
+        self.assertEqual(page.phase_tiles["ocv"].result.text(), "57.000 V")
+
     def test_running_timer_text_advances(self):
         page = self.page
         page._on_phase("cv53", "running")

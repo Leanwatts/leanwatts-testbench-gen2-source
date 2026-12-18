@@ -503,6 +503,7 @@ class PdiPage(QWidget):
         self._instruments_ok = False  # set by a passing Check connection; required before a test starts
         self._build(client_provider)
         controller.phase.connect(self._on_phase)
+        controller.final.connect(self._on_final)
         controller.reading.connect(self._on_reading)
         controller.log.connect(self._on_log)
         controller.prompt.connect(self._on_prompt)
@@ -1834,6 +1835,15 @@ class PdiPage(QWidget):
                 self._cur_stage = key
                 self.reading_tiles["v"].set_sub(self._stage_target(key))
                 self.trace.set_stage(key)
+            elif self._cur_stage == key:
+                self._cur_stage = None  # a finished stage keeps its value: later readings belong to the next stage
+            self.phase_tiles[key].set_result(self._stage_text(key))
+
+    def _on_final(self, name, value):
+        """The accepted value of a stage (the stable average), which replaces the last live sample on its card."""
+        key = phase_key(name)
+        if key and value is not None and math.isfinite(value):
+            self._stage_last[key] = (value, None)
             self.phase_tiles[key].set_result(self._stage_text(key))
 
     def _on_reading(self, values):

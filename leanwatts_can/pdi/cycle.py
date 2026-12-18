@@ -113,6 +113,16 @@ class PdiCycle:
             raise CycleAbort(f"Analyzer communication: {exc}") from exc
 
     # ---------------------------------------------------------------- OCV
+    on_final = None  # optional hook set by the caller: on_final(stage, accepted value)
+
+    def _announce(self, stage, value):
+        hook = self.on_final
+        if hook is not None:
+            try:
+                hook(stage, value)
+            except Exception:
+                pass  # a display hook must never stop a test
+
     def _ocv_sample(self, w, t) -> Optional[float]:
         r = self.r
         self.check(t["on"] == 0 and abs(t["i"]) < 0.05, "OCV requires input OFF and less than 0.05 A")
@@ -149,6 +159,7 @@ class PdiCycle:
                 self.out.ocv = round(mean, 3)
                 for q in w:
                     q["ocv_accepted"] = True
+                self._announce("ocv", self.out.ocv)  # the accepted average, so the screen shows it and not the last sample
                 self.on_phase("ocv", "done")
                 return
             self.sleep(PERIOD)
