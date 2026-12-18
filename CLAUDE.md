@@ -1,5 +1,11 @@
 # Leanwatts Testbench Gen2 — agent instructions
 
+Read [AGENTS.md](AGENTS.md) first. Pradeep is the primary decision maker. His
+changes and changes agents make on his explicit instructions require no
+independent review or additional approval unless he asks for that change.
+This exception applies to the review/approval phases in docs/claude/SDLC.md;
+automated tests and the hardware, data and release safeguards below still apply.
+
 End-of-line calibration & test station for the JK CAN charger (Windows, Python 3.12 + PySide6).
 Start every task by classifying it, then follow the matching path in
 [docs/claude/SDLC.md](docs/claude/SDLC.md): **major** work runs as parallel agents through
