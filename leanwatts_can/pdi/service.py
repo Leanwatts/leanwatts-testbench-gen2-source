@@ -79,6 +79,7 @@ class Callbacks:
     on_reading: Callable[[dict], None] = lambda reading: None
     on_prompt: Callable[[str, str], bool] = lambda kind, text: True    # "charger_on" blocks until confirmed
     on_log: Callable[[str], None] = lambda text: None
+    on_final: Callable[[str, float], None] = lambda stage, value: None  # the accepted value of a finished stage
 
 
 @dataclass
@@ -488,6 +489,11 @@ class PdiService:
             raise ValueError("That session is closed.")
         return PdiSession(self, row)
 
+    def serial_history(self, session_id, serial) -> dict:
+        """Read-only data for the per-serial detail window: attempts, readings, log and hints of one serial."""
+        from ..serial_detail import build_serial_detail
+        return build_serial_detail(self.store.session(session_id), self.store.attempts(session_id), self.store.readings, serial)
+
     def session_by_id(self, session_id) -> PdiSession:
         row = self.store.session(session_id)
         if not row:
@@ -757,6 +763,10 @@ class PdiService:
                                on_phase=lambda n, s: safe(cb.on_phase, n, s),
                                on_prompt=lambda k, t: bool(safe(cb.on_prompt, k, t, default=False)),
                                on_log=lambda t: safe(cb.on_log, t))
+                try:
+                    cyc.on_final = lambda k, v: safe(cb.on_final, k, v)
+                except Exception:
+                    pass  # an engine without the hook simply shows live values
                 try:
                     outcome = cyc.run()
                 except Exception as exc:  # the cycle's own finally has already switched the load OFF

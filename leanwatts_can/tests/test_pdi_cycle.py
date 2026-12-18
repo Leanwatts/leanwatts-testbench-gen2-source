@@ -32,6 +32,27 @@ class CycleTests(PdiTestCase):
         self.assertEqual(b.loads[0].commands[-1], "shutdown")
         self.assertTrue(b.loads[0].closed and b.eics[0].closed)
 
+    def test_the_accepted_ocv_is_announced_before_the_stage_is_done(self):
+        """The screen shows the accepted open-circuit average, not the last live sample."""
+        events = []
+        b = self.bench()
+        cb = b.callbacks(on_phase=lambda n, st: events.append(("phase", n, st)),
+                         on_final=lambda stage, value: events.append(("final", stage, value)))
+        s = b.session()
+        r = b.run(s, cb=cb)
+        finals = [e for e in events if e[0] == "final"]
+        self.assertEqual([f[1] for f in finals], ["ocv"])
+        self.assertAlmostEqual(finals[0][2], r.measurements["ocv_v"], 3)   # the same value the attempt records
+        self.assertLess(events.index(finals[0]), events.index(("phase", "ocv", "done")))
+
+    def test_a_failing_display_hook_does_not_stop_the_test(self):
+        def boom(stage, value):
+            raise RuntimeError("display problem")
+        b = self.bench()
+        s = b.session()
+        r = b.run(s, cb=b.callbacks(on_final=boom))
+        self.assertEqual(r.result, "PASS", r.reasons)
+
     def test_ocv_is_measured_with_the_load_off_and_load_turns_on_after(self):
         b, s, r = self.go()
         rows = b.svc.store.readings(r.attempt_id)

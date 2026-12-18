@@ -165,9 +165,7 @@ class OperatorSignInDialog(QDialog):
         wait_box.addStretch(1)
         self.stack.addWidget(wait_page)
 
-        self.error = QLabel("")
-        self.error.setWordWrap(True)
-        self.error.setStyleSheet(f"color: {theme.DANGER};")
+        self.error = theme.NoticeLabel("danger")
         body.addWidget(self.error)
         close_row = QHBoxLayout()
         close_row.addStretch(1)

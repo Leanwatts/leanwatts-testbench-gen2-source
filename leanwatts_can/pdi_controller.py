@@ -55,6 +55,7 @@ class HandoverNeeded(ValueError):
 class PdiController(QObject):
     active_changed = Signal(bool)
     phase = Signal(str, str)
+    final = Signal(str, float)  # stage key, accepted value (for example the open-circuit voltage)
     reading = Signal(dict)
     log = Signal(str)
     prompt = Signal(str, str)
@@ -193,7 +194,8 @@ class PdiController(QObject):
         callbacks = Callbacks(on_phase=lambda name, state: self.phase.emit(str(name), str(state)),
                               on_reading=lambda values: self.reading.emit(dict(values)),
                               on_prompt=self._worker_prompt,
-                              on_log=lambda text: self.log.emit(str(text)))
+                              on_log=lambda text: self.log.emit(str(text)),
+                              on_final=lambda stage, value: self.final.emit(str(stage), float(value)))
         self._busy = True
         self.active_changed.emit(True)
 
