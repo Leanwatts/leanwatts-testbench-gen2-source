@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import applog, debug_report_dialog, theme
 from .operator_signin import SignedInBar
 from .pdi_controller import HandoverNeeded
 from .pdi_live import Chip, HeroTile, StageCell
@@ -525,6 +525,9 @@ class PdiPage(QWidget):
         header.addStretch(1)
         self.signin = SignedInBar(client_provider)
         header.addWidget(self.signin, 2)
+        self.report_button = QPushButton("Report a problem")
+        self.report_button.clicked.connect(self._report_problem)
+        header.addWidget(self.report_button)
         body.addLayout(header)
         self.banner = QLabel("")
         self.banner.setWordWrap(True)
@@ -1828,6 +1831,7 @@ class PdiPage(QWidget):
         self.start_row.setStretch(3, 3 if running else 2)
 
     def _on_phase(self, name, state):
+        applog.phase(name, state)
         key = phase_key(name)
         if key:
             self._set_phase(key, state)
@@ -1873,7 +1877,11 @@ class PdiPage(QWidget):
             self.phase_tiles[stage].set_result(self._stage_text(stage))
         self.trace.add_point(volts, amps, stage)
 
+    def _report_problem(self):
+        debug_report_dialog.open_from_pdi(self)
+
     def _on_log(self, text):
+        applog.onscreen(text)
         self.log.appendPlainText(datetime.now().strftime("%H:%M:%S  ") + text)
 
     def _on_prompt(self, kind, text):

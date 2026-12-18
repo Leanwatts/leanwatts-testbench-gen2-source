@@ -7,7 +7,7 @@ from datetime import datetime
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
-from . import theme
+from . import debug_report_dialog, theme
 from .dashboard_client import DashboardClient
 
 CLOCK_WARNING_SECONDS = 300
@@ -59,6 +59,9 @@ class DashboardSettingsPage(QWidget):
         self.forget_button.clicked.connect(self._forget)
         for button in (self.save_button, self.test_button, self.forget_button):
             row.addWidget(button)
+        self.report_button = QPushButton("Send debug report")
+        self.report_button.clicked.connect(lambda: debug_report_dialog.open_for(self, sources=self._debug_sources()))
+        row.addWidget(self.report_button)
         row.addStretch()
         card.body.addLayout(row)
         self.status = QLabel("")
@@ -71,6 +74,14 @@ class DashboardSettingsPage(QWidget):
         self._timer.timeout.connect(self._poll)
         self._timer.start()
         self._refresh_storage()
+
+    def _debug_sources(self):
+        from . import debug_report
+        sources = debug_report.default_sources()
+        if sources is not None:
+            return sources
+        return debug_report.DebugSources(data_dir=self.settings.folder, dashboard_settings=self.settings,
+                                         client=self.settings.client)
 
     def _refresh_storage(self):
         storage = self.settings.key_storage()
