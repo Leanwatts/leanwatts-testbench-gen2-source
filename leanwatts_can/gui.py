@@ -44,6 +44,7 @@ from .appearance_settings import AppearanceSettings
 from .about_page import AboutPage
 from .branding import app_icon, logo_label, footer_widget
 from .version import VERSION, PRODUCT
+from . import applog, debug_report
 
 
 class CalibrationWindow(QMainWindow):
@@ -123,6 +124,8 @@ class CalibrationWindow(QMainWindow):
             station_name=lambda: self.dashboard_settings.settings()["station_name"],
             guard=lambda: self._workspace_busy_reason("pdi"), parent=self)
         self.pdi_page = PdiPage(self.pdi_controller, self.dashboard_settings.client, data_dir=self.data_dir)
+        debug_report.register(debug_report.DebugSources(data_dir=self.data_dir,
+            dashboard_settings=self.dashboard_settings, client=self.dashboard_settings.client))
         self.pdi_page.fetch_worklist = self.fetch_worklist
         self.pdi_page.fetch_work_orders = self.fetch_work_orders
         self.pdi_page.fetch_pdi_results = self.fetch_pdi_results
@@ -657,6 +660,13 @@ def _station_locks(root, data):
             return held
 
 
+def _station_name(data_dir):
+    try:
+        return DashboardSettings(data_dir).settings()["station_name"]
+    except Exception:
+        return ""
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     root = Path(__file__).resolve().parent.parent
@@ -679,6 +689,7 @@ def main(argv=None):
     except OSError as exc:
         QMessageBox.critical(None, "Cannot open station folder", str(exc))
         return 1
+    applog.setup(args.data, lambda: _station_name(args.data))
     locks = _station_locks(root, args.data)
     if not locks:
         return 1

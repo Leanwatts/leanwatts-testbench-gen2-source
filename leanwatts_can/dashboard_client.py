@@ -18,11 +18,12 @@ API_PREFIX = "/api/v1/eol"
 USER_AGENT = "Leanwatts-Testbench-Gen2-EoL"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 _API_KEY = re.compile(r"[A-Za-z0-9_.\-]{16,256}")
+NOT_DEPLOYED_MESSAGE = "Ops cannot take debug reports yet. Save the report to a file instead."
 _ERROR_CODE = re.compile(r"[a-z_]{1,64}")
 
 
 class DashboardError(Exception):
-    """kind is one of: auth, not_found, rejected, too_large, network, server."""
+    """kind is one of: auth, not_deployed, not_found, rejected, too_large, network, server."""
 
     def __init__(self, kind, status, message, code=""):
         super().__init__(message)
@@ -260,6 +261,15 @@ class DashboardClient:
     def pdi_results(self, work_order):
         """Latest PDI result per serial for one work order."""
         return self._request("GET", "/pdi-results?work_order=" + self._ref(work_order, "work order number"))
+
+    # --- debug reports
+    def send_debug_report(self, bundle):
+        """POST /debug-reports with the redacted bundle. Success is 201 {"id": int, "received_at": ISO}.
+        404/405 mean the dashboard does not take debug reports yet (kind "not_deployed")."""
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("files"), dict):
+            raise ValueError("The debug report must be an object with files.")
+        return self._request("POST", "/debug-reports", bundle, status_errors={
+            404: ("not_deployed", NOT_DEPLOYED_MESSAGE), 405: ("not_deployed", NOT_DEPLOYED_MESSAGE)})
 
     def get_report(self, report_id):
         return self._request("GET", "/reports/" + self._ref(report_id, "report id"))
