@@ -458,6 +458,7 @@ class PdiPage(QWidget):
     _recipe_loaded = Signal(int, str, object, str)            # generation, reference, WorkOrderRecipe or None, message
     _session_recipe_loaded = Signal(str, object, str, str)    # session id, WorkOrderRecipe or None, message, failure code
     serial_report_requested = Signal(dict)  # {"work_order","serial","session_id","attempt_id"} from the serial detail window
+    work_order_report_requested = Signal(str)  # show this work order in the Test reports tab
 
     def __init__(self, controller, client_provider, parent=None, data_dir=None):
         super().__init__(parent)
@@ -913,7 +914,17 @@ class PdiPage(QWidget):
         self.pending_list = QListWidget()
         self.serial_tabs.addTab(self.pending_list, "Pending")
         self.pending_label = caption()
-        results.body.addWidget(self.pending_label)
+        under_list = QHBoxLayout()
+        under_list.addWidget(self.pending_label, 1)
+        self.work_order_report_button = QPushButton("Work order report")  # quiet link to the Test reports tab
+        self.work_order_report_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.work_order_report_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the scan field keeps the focus
+        self.work_order_report_button.setStyleSheet(f"background: transparent; border: none; padding: 0 4px; font-size: {theme.FONT_LABEL}px; "
+                                                    f"color: {theme.ACCENT_SOFT}; text-decoration: underline;")
+        self.work_order_report_button.clicked.connect(self._open_work_order_report)
+        self.work_order_report_button.hide()
+        under_list.addWidget(self.work_order_report_button)
+        results.body.addLayout(under_list)
         self.details_button = QPushButton("Details of selected serial")  # per-serial window; double-click does the same
         self.details_button.clicked.connect(lambda *_: serial_detail_dialog.open_for_page(self))
         self.table.cellDoubleClicked.connect(lambda row, _c: serial_detail_dialog.open_for_page(self, row))
@@ -1646,6 +1657,7 @@ class PdiPage(QWidget):
         self.range_button.setVisible(not individual)
         pending = [str(item) for item in coverage.get("pending", [])]
         self.pending_label.setText(f"Pending ({len(pending)})" if not individual else "")
+        self.work_order_report_button.setVisible(not individual and self.variant != "baxy")  # only these reach Ops
         self.pending_list.clear()
         from .pdi import serials as sr
         worklist = getattr(session, "worklist", None)
@@ -1907,6 +1919,11 @@ class PdiPage(QWidget):
     def _report_serial_problem(self, context):
         """The per-serial window's \"Report a problem about this serial\": the debug report, scoped to that serial."""
         debug_report_dialog.open_from_pdi(self, context=dict(context or {}))
+
+    def _open_work_order_report(self, *_):
+        session = self.controller.session
+        if session is not None and session.work_order:
+            self.work_order_report_requested.emit(session.work_order)
 
     def _on_log(self, text):
         applog.onscreen(text)

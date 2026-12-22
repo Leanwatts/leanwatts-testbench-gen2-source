@@ -6,6 +6,7 @@ import json
 import re
 import socket
 from datetime import datetime
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -14,16 +15,20 @@ from . import tls
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
+MAX_TEST_REPORT_BYTES = 8 * 1024 * 1024   # one work order's report as JSON (a row per serial)
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024     # one PDF or CSV
+DOWNLOAD_TIMEOUT = 45                     # the PDF of a long work order takes Ops a while
 API_PREFIX = "/api/v1/eol"
 USER_AGENT = "Leanwatts-Testbench-Gen2-EoL"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 _API_KEY = re.compile(r"[A-Za-z0-9_.\-]{16,256}")
 NOT_DEPLOYED_MESSAGE = "Ops cannot take debug reports yet. Save the report to a file instead."
+REPORTS_NOT_DEPLOYED_MESSAGE = "Ops needs an update for this page."
 _ERROR_CODE = re.compile(r"[a-z_]{1,64}")
 
 
 class DashboardError(Exception):
-    """kind is one of: auth, not_deployed, not_found, rejected, too_large, network, server."""
+    """kind is one of: auth, not_deployed, not_found, rejected, throttled, too_large, network, server."""
 
     def __init__(self, kind, status, message, code=""):
         super().__init__(message)
@@ -108,6 +113,8 @@ def _status_error(status, code, text=""):
         return DashboardError("not_found", status, "The dashboard does not have this item" + suffix + ".")
     if status == 413:
         return DashboardError("too_large", status, "The dashboard refused the report because it is too large" + suffix + ".")
+    if status == 429:   # too many calls in a minute with this key; the same request is fine a little later, so it is not refused
+        return DashboardError("throttled", status, "Ops is busy. Try again in a minute.")
     if 300 <= status < 400:
         return DashboardError("network", status, "The dashboard address redirected the request. Redirects are refused; check the address.")
     if 400 <= status < 500:
@@ -129,7 +136,8 @@ class DashboardClient:
     def __repr__(self):
         return "DashboardClient(" + self.base_url + ", key=<hidden>)"
 
-    def _request(self, method, path, body=None, *, idempotency_key=None, extra_headers=None, status_errors=None):
+    def _request(self, method, path, body=None, *, idempotency_key=None, extra_headers=None, status_errors=None,
+                 max_bytes=MAX_RESPONSE_BYTES):
         """status_errors maps an HTTP status to (kind, message or None). None keeps the server's own short text.
         Used by the person sign-in calls, where 401 means a wrong password and not a refused bench key."""
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT, "X-API-Key": self._api_key}
@@ -143,24 +151,7 @@ class DashboardClient:
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
         request = Request(self.base_url + API_PREFIX + path, data=data, headers=headers, method=method)
-        try:
-            with self._opener.open(request, timeout=self._timeout) as response:
-                status = response.status
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-        except HTTPError as exc:
-            # Never copy headers or the key into messages; only a vetted error code and the server's short text.
-            code, text = _error_info(exc, self._api_key)
-            if status_errors and exc.code in status_errors:
-                kind, message = status_errors[exc.code]
-                raise DashboardError(kind, exc.code, message or text or "The dashboard refused the request.", code) from None
-            error = _status_error(exc.code, code, text)
-            error.code = code
-            raise error from None
-        except (URLError, socket.timeout, OSError):
-            raise DashboardError("network", None,
-                                 "Could not reach the dashboard over HTTPS. Check this laptop's network connection.") from None
-        if len(raw) > MAX_RESPONSE_BYTES:
-            raise DashboardError("server", status, "The dashboard response is too large.")
+        status, _headers, raw = self._exchange(request, status_errors=status_errors, max_bytes=max_bytes)
         if status not in (200, 201):
             raise DashboardError("server", status, "The dashboard sent an unexpected response.")
         try:
@@ -170,6 +161,47 @@ class DashboardClient:
         if not isinstance(value, dict):
             raise DashboardError("server", status, "The dashboard response was not a JSON object.")
         return value
+
+    def _exchange(self, request, *, status_errors=None, max_bytes=MAX_RESPONSE_BYTES, timeout=None):
+        """One HTTP exchange: (status, headers, body). Every call goes through here, so the size cap, the refused
+        redirects and the messages without the key are the same for JSON and for file downloads."""
+        try:
+            with self._opener.open(request, timeout=timeout or self._timeout) as response:
+                status = response.status
+                headers = getattr(response, "headers", None) or {}
+                raw = response.read(max_bytes + 1)
+        except HTTPError as exc:
+            # Never copy headers or the key into messages; only a vetted error code and the server's short text.
+            code, text = _error_info(exc, self._api_key)
+            if status_errors and exc.code in status_errors:
+                kind, message = status_errors[exc.code]
+                raise DashboardError(kind, exc.code, message or text or "The dashboard refused the request.", code) from None
+            error = _status_error(exc.code, code, text)
+            error.code = code
+            raise error from None
+        except (URLError, socket.timeout, OSError, HTTPException):
+            raise DashboardError("network", None,
+                                 "Could not reach the dashboard over HTTPS. Check this laptop's network connection.") from None
+        if len(raw) > max_bytes:
+            raise DashboardError("server", status, "The dashboard response is too large.")
+        return status, headers, raw
+
+    def _download(self, path, content_type):
+        """The bytes of one PDF or CSV. The answer must be the kind of file asked for, whole, and within the cap;
+        a sign-in page or a cut-off file is refused, never saved."""
+        request = Request(self.base_url + API_PREFIX + path, method="GET", headers={
+            "Accept": content_type + ", application/json", "User-Agent": USER_AGENT, "X-API-Key": self._api_key})
+        status, headers, raw = self._exchange(request, max_bytes=MAX_DOWNLOAD_BYTES,
+                                              timeout=max(self._timeout, DOWNLOAD_TIMEOUT))
+        if status != 200:
+            raise DashboardError("server", status, "The dashboard sent an unexpected response.")
+        sent_type = str(headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if sent_type != content_type or (content_type == "application/pdf" and not raw.startswith(b"%PDF-")) or not raw:
+            raise DashboardError("server", status, "The dashboard did not send the file that was asked for.")
+        length = str(headers.get("Content-Length") or "")
+        if length.isdigit() and int(length) != len(raw):
+            raise DashboardError("network", status, "The download was cut off. Try again.")
+        return raw
 
     @staticmethod
     def _ref(value, label):
@@ -261,6 +293,39 @@ class DashboardClient:
     def pdi_results(self, work_order):
         """Latest PDI result per serial for one work order."""
         return self._request("GET", "/pdi-results?work_order=" + self._ref(work_order, "work order number"))
+
+    # --- test reports: one work order, one serial (asked by the owner, 2026-12-22). Read only.
+    @staticmethod
+    def _report_call(call, *args, **kwargs):
+        """404 has two meanings here. With the route's own code (unknown_work_order, unknown_serial) the item does not
+        exist; any other 404 or a 405 means this Ops is older than these pages (kind "not_deployed")."""
+        try:
+            return call(*args, **kwargs)
+        except DashboardError as exc:
+            if exc.status == 405 or (exc.status == 404 and not exc.code.startswith("unknown_")):
+                raise DashboardError("not_deployed", exc.status, REPORTS_NOT_DEPLOYED_MESSAGE, exc.code) from None
+            raise
+
+    def work_order_test_report(self, ref):
+        """Every serial of one work order with its result, in the order to show them."""
+        path = "/work-orders/" + self._ref(ref, "work order number") + "/report"
+        return self._report_call(self._request, "GET", path, max_bytes=MAX_TEST_REPORT_BYTES)
+
+    def work_order_test_report_pdf(self, ref):
+        path = "/work-orders/" + self._ref(ref, "work order number") + "/report/pdf"
+        return self._report_call(self._download, path, "application/pdf")
+
+    def work_order_test_report_csv(self, ref):
+        path = "/work-orders/" + self._ref(ref, "work order number") + "/report/csv"
+        return self._report_call(self._download, path, "text/csv")
+
+    def serial_test_report(self, serial):
+        """Every attempt of one serial, newest first."""
+        return self._report_call(self._request, "GET", "/serials/" + self._ref(serial, "serial number") + "/test-report")
+
+    def serial_test_report_pdf(self, serial):
+        path = "/serials/" + self._ref(serial, "serial number") + "/test-report/pdf"
+        return self._report_call(self._download, path, "application/pdf")
 
     # --- debug reports
     def send_debug_report(self, bundle):

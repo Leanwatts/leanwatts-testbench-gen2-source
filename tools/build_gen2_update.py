@@ -42,7 +42,7 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
-WHAT IS NEW IN 1.2.16
+WHAT IS NEW IN 1.2.17
 - Select BAXY/CE 16S on Home. Review the numbered recipe steps and save the limits.
   Connect Maynuo, EIC and CAN before starting. The station requires the private
   16S profile and approved local driver, both supplied separately.
@@ -50,6 +50,11 @@ WHAT IS NEW IN 1.2.16
   the independent stop available through the timeout, restart and final STOP.
   Supervised validation of the integrated EIC and charger sequence is pending.
   Taper and automatic low-current cutoff testing remain disabled.
+
+WHAT IS NEW IN 1.2.16
+- New Test reports tab: pick a work order to see every serial's result, open one serial's report, and download the work order or serial report as PDF or CSV. It reads from Ops, so it needs the Dashboard connection.
+- Serial windows have their own Stop button while a test is running.
+- If Ops is busy, a result now stays in the queue and is sent again instead of being marked rejected.
 
 WHAT IS NEW IN 1.2.15
 - PDI screen: the open-circuit voltage card now shows the accepted value as soon as that test passes and keeps it while the later tests run. It used to show a different, live value until the whole run finished.

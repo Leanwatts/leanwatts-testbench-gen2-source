@@ -241,7 +241,7 @@ class GuiTests(unittest.TestCase):
         w.tabs.setCurrentWidget(w.home_page)
         w.gen1_card.click()
         self.assertIs(w.tabs.currentWidget(), w.pdi_page)
-        self.assertEqual(visible(), ["Home", "PDI", "Recipes", "All Sessions Reports", "Settings"])
+        self.assertEqual(visible(), ["Home", "PDI", "Recipes", "All Sessions Reports", "Test reports", "Settings"])
         w._scan_shortcut()
         self.assertIs(w.tabs.currentWidget(), w.pdi_page)
         w.tabs.setCurrentWidget(w.pdi_recipes)

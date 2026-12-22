@@ -127,7 +127,7 @@ class ProgramControllerTests(unittest.TestCase):
         self.assertFalse((self.folder / "test_runs").exists())
         self.window.gen2_card.click()
         tabs = self.window.tabs
-        self.assertEqual(sum(tabs.isTabVisible(i) for i in range(tabs.count())), 9)
+        self.assertEqual(sum(tabs.isTabVisible(i) for i in range(tabs.count())), 10)
         self.assertTrue(tabs.isTabVisible(tabs.indexOf(self.window.test_page)))
 
     def test_connection_failure_exports_zip_and_does_not_create_production_pass(self):

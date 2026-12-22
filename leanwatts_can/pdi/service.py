@@ -494,6 +494,11 @@ class PdiService:
         from ..serial_detail import build_serial_detail
         return build_serial_detail(self.store.session(session_id), self.store.attempts(session_id), self.store.readings, serial)
 
+    def has_attempt(self, session_id, attempt_id) -> bool:
+        """Whether this bench's own records hold that attempt (the Test reports tab asks before offering its readings)."""
+        attempt = self.store.attempt(attempt_id) if session_id and attempt_id else None
+        return attempt is not None and attempt["session_id"] == session_id
+
     def session_by_id(self, session_id) -> PdiSession:
         row = self.store.session(session_id)
         if not row:

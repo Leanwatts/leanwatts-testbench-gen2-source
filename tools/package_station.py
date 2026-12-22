@@ -51,7 +51,9 @@ def main():
     manifest = {k: packages[0][k] for k in ("application", "version", "schema")}
     if any(p["version"] != manifest["version"] for p in packages):
         raise ValueError("Installer version mismatch")
-    manifest.update(packages=packages, notes="BAXY 16S PDI with CAN, Maynuo and EIC. Requires a private station profile and approved local driver. Supervised integrated bench validation pending.")
+    manifest.update(packages=packages, notes=(
+        "BAXY 16S PDI with CAN, Maynuo and EIC. A private station profile and approved driver are required. "
+        "Supervised integrated bench validation pending. Includes the Test reports tab and serial window Stop button."))
     (dest / "update-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
