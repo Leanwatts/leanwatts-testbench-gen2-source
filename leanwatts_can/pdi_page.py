@@ -433,6 +433,8 @@ class PdiReportsPage(QWidget):
         kind = "Simulation" if item.get("simulation") else "Inspection"
         self.summary.setText(f"{kind}  ·  {item.get('tested', 0)} units  ·  {item.get('attempts', 0)} attempts")
         self.formats.addItem("LW PDI (.csv)" if self.page.variant == "baxy" else "Full results (.csv)", "full")
+        if self.page.variant == "baxy":
+            self.formats.addItem("Printable inspection summary (.html)", "summary")
         if self.page.variant == "akasa":
             self.formats.addItem("AKASA PDI (.xlsx)", "akasa")
         if item.get("mode") == "wo":
@@ -446,7 +448,7 @@ class PdiReportsPage(QWidget):
     def save(self):
         if self.page.controller.busy or self.sessions.currentData() not in self.records:
             return
-        action = {"full": self.page._export_full_csv, "akasa": self.page._export_akasa,
+        action = {"summary": self.page._export_summary, "full": self.page._export_full_csv, "akasa": self.page._export_akasa,
                   "range": self.page._export_range_csv, "backup": self.page._save_backup}
         self.status.setText(action[self.formats.currentData()](session_id=self.sessions.currentData()) or "")
 
@@ -732,6 +734,8 @@ class PdiPage(QWidget):
         self.export_button = QPushButton("Export")
         self.export_menu = QMenu(self.export_button)
         self.akasa_action = self.export_menu.addAction("AKASA Excel...", self._export_akasa)
+        self.summary_action = self.export_menu.addAction("Printable inspection summary...", lambda: self._export_summary())
+        self.summary_action.setVisible(self.variant == "baxy")
         self.export_menu.addAction("Full CSV...", lambda: self._export_full_csv())
         self.export_menu.addAction("Range CSV...", self._export_range_csv)
         self.export_menu.addAction("Save backup (JSON)...", self._save_backup)
@@ -965,6 +969,7 @@ class PdiPage(QWidget):
         self.akasa_label.setVisible(not can)
         self.akasa_serial.setVisible(not can)
         self.akasa_action.setVisible(not can)
+        self.summary_action.setVisible(can)
         self.table.setColumnHidden(1, can)
         self.table.setColumnHidden(6, can)
         self.result_tiles["cutoff_v"].setVisible(not can)
@@ -1128,7 +1133,7 @@ class PdiPage(QWidget):
             self.can_note.setText(f"Maynuo + EIC + CAN   /   {recipe.request_v:g} V OCV   /   "
                                   f"SOC {recipe.soc1}% then {recipe.soc2}%   /   {recipe.current:g} A at "
                                   f"{recipe.cv1:g} and {recipe.cv2:g} V   /   {recipe.pause_s} s pause, restart and STOP")
-            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Timeout / STOP")):
+            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Unload / STOP")):
                 self.phase_tiles[key].title.setText(title)
         self.trace.set_recipe(recipe)
 
@@ -2138,6 +2143,10 @@ class PdiPage(QWidget):
         stamp = dialog.value()
         return self._export("AKASA Excel", f"AKASA_PDI_dispatch-{stamp}.xlsx", "Excel workbook (*.xlsx)",
                      lambda sid, path: self.controller.service.export_akasa_xlsx(sid, path, stamp), session_id)
+
+    def _export_summary(self, *, session_id=None):
+        return self._export("Inspection summary", "Summary.html", "HTML report (*.html)",
+                            lambda sid, path: self.controller.service.export_summary(sid, path), session_id)
 
     def _export_full_csv(self, *, session_id=None):
         return self._export("Full CSV", "pdi_full.csv", "CSV (*.csv)",

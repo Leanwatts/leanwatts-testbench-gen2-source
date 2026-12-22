@@ -35,16 +35,23 @@ STEPS = (
         ("soc2", "Second display (%)", 75, 0, 100, 1),
     )),
     ("4  Load + EIC", "Apply the confirmed current. Average five stable readings at each point with paired EIC power, PF "
-     "and efficiency. The 55 A rating applies through 54 V. Taper and automatic cutoff are disabled.", (
+     "and efficiency for reference only. Maximum command 55 A.", (
         ("current", "Requested current (A)", 10, 1, 55, 0.1),
         ("minimum", "Minimum stable current (A)", 8, 0.1, 55, 0.1),
-        ("maximum", "Maximum measured current (A)", 12, 1, 55, 0.1),
+        ("maximum", "Maximum measured current (A)", 12, 1, 56, 0.1),
         ("max_w", "Maximum DC power (W)", 710, 50, 3100, 1),
         ("current_tolerance", "Current tolerance (+/- A)", 2, 0.1, 5, 0.1),
         ("cv1", "First CV (V)", 52, 50, 55, 0.1),
         ("cv2", "Second CV (V)", 54, 51, 55.5, 0.1),
     )),
-    ("5  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
+    ("5  Unload", "Keep CV active. Verify each lower CAN current before load OFF. Steps at or above the request are skipped.", (
+        ("down1", "First reduction (A)", 40, 8, 50, 1),
+        ("down2", "Second reduction (A)", 25, 7, 45, 1),
+        ("down3", "Third reduction (A)", 10, 6, 40, 1),
+        ("down4", "Final current (A)", 5, 3, 5, 1),
+        ("down_s", "Timeout per step (s)", 8, 4, 15, 1),
+    )),
+    ("6  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
      "Restart once at up to 5 A only after five readings at or below 0.1 V. "
      "Repeat STOP and verify output, input OFF and local control.", (
         ("pause_s", "CAN pause (s)", 15, 5, 30, 1),
@@ -69,6 +76,11 @@ class CanRecipe(Recipe):
     max_w: int = 710
     soc1: int = 25
     soc2: int = 75
+    down1: int = 40
+    down2: int = 25
+    down3: int = 10
+    down4: int = 5
+    down_s: int = 8
     pause_s: int = 15
     decay_s: int = 5
     firmware: int = EXPECTED_FIRMWARE
@@ -98,8 +110,10 @@ class CanRecipe(Recipe):
         r = cls(**values, peak_min=values["minimum"] - 0.000001)
         if not 50 <= r.cv1 < r.cv2 < r.request_v < r.trip_v <= 59:
             raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
-        if not 0 < r.minimum <= r.current <= r.maximum <= 55:
+        if not 0 < r.minimum <= r.current <= r.maximum <= 56:
             raise ValueError("Set the approved minimum and maximum around the requested current.")
+        if not r.down1 > r.down2 > r.down3 > r.down4:
+            raise ValueError("Set strictly decreasing unload currents.")
         if r.cv2 * r.current > r.max_w:
             raise ValueError("The requested load exceeds the DC power limit.")
         if r.soc1 == r.soc2:
@@ -112,7 +126,7 @@ class StationLoad(MaynuoPdiLoad):
 
     @classmethod
     def for_port(cls, port, **kw):
-        return cls(maynuo.MaynuoLoad(maynuo.SerialSettings(port=port), 59, 55, 3100), **kw)
+        return cls(maynuo.MaynuoLoad(maynuo.SerialSettings(port=port), 59, 56, 3100), **kw)
 
 
 class CanInspection(PdiService):
@@ -171,6 +185,15 @@ class CanInspection(PdiService):
         det["endpoint"] = "CAN STOP" if info.get("stopped") else "UNVERIFIED"
         det["cutoff_source"] = None
         meas["max_power_w"] = max((q["power"] for q in outcome.rows if q.get("on") and q.get("power") is not None), default=None)
+        warnings = []
+        for point, key in enumerate(("53", "55"), 1):
+            samples = [q for q in outcome.rows if q.get("stable") and q.get("point") == point]
+            if any(q.get("eff") is None for q in samples):
+                warnings.append(f"Point {point} EIC data incomplete or inconsistent. Reference only.")
+                if meas.get("v"+key):
+                    meas["v"+key]["pf"] = None
+                if point == 2:
+                    meas["efficiency_pct"] = None
         reasons = [outcome.why] if outcome.why else []
         if not (outcome.off and outcome.local and info.get("stopped") and info.get("output_low")):
             reasons.append("Check charger stop, load OFF and local control")
@@ -183,10 +206,10 @@ class CanInspection(PdiService):
                 reasons.append("CAN timeout or restart unverified")
             for point in (1, 2):
                 samples = [q for q in outcome.rows if q.get("stable") and q.get("point") == point]
-                if len(samples) != 5 or any(q.get("eff") is None for q in samples):
-                    reasons.append(f"Point {point} requires five consistent EIC readings")
+                if len(samples) != 5:
+                    reasons.append(f"Point {point} requires five stable DC readings")
         if outcome.status != "complete" or reasons:
-            return Verdict("SIMULATION" if simulation else "REVIEW", reasons)
+            return Verdict("SIMULATION" if simulation else "REVIEW", reasons, warnings)
         if outcome.ocv is None or abs(outcome.ocv - recipe.request_v) > recipe.voltage_tolerance:
             reasons.append("Open-circuit voltage outside tolerance")
         for n, k in enumerate(("i53", "i55"), 1):
@@ -198,7 +221,7 @@ class CanInspection(PdiService):
                 reasons.append(f"Point {n} current outside tolerance")
             if det.get(k) is None or not recipe.minimum <= det[k] <= recipe.maximum:
                 reasons.append(f"Point {n} outside current limits")
-        return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons)
+        return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons, warnings)
 
     def save_recipe(self, values):
         recipe = CanRecipe.parse({**self.recipe().to_dict(), **values})
@@ -214,6 +237,11 @@ class CanInspection(PdiService):
     def report_basename(self, session_id):
         return "LW_PDI_BAXY_4855_" + super().report_basename(session_id)
 
+    def export_summary(self, session_id, dest):
+        from .baxy_report import render
+        session, rows, by_id = self._scope_data(session_id)
+        Path(dest).write_text(render(session, exports.latest_per_serial(rows), by_id), encoding="utf-8")
+
     def export_full_csv(self, session_id, dest):
         session, rows, by_id = self._scope_data(session_id)
         header = ["Variant", "Work order", "Session", "Session date and time", "OEM serial", "Operator", "Attempt", "Retest", "Finished UTC",
@@ -226,6 +254,7 @@ class CanInspection(PdiService):
                        "Last charger frame s", "Timeout V", "Timeout verified", "Restart V", "Restart verified",
                        "STOP transmissions", "Final V", "Output low"])
         header.extend(["Peak A", "Peak W", "Load off", "Local control", "Reasons", "Warnings", "Attempt ID"])
+        header.extend(["Unload targets A", "Verified unload A", "EIC quality notes"])
         report = [header]
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
@@ -248,5 +277,9 @@ class CanInspection(PdiService):
                         can.get("restart_v"), can.get("restart_verified"), can.get("stop_count"),
                         can.get("final_v"), can.get("output_low")])
             report.append(row + [m.get("peak_a"), m.get("max_power_w"), d.get("off_verified"), d.get("local_verified"),
-                                 " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"]])
+                                 " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"],
+                                 " / ".join(str(r[k]) for k in ("down1","down2","down3","down4")
+                                            if k in r and r[k] < r.get("current", 0)),
+                                 " / ".join(str(x["measured"]) for x in can.get("unload", [])),
+                                 " | ".join(can.get("eic_notes", []))])
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")
