@@ -112,7 +112,7 @@ class RecipeDialog(QDialog):
         self.sections = getattr(service, "sections", ())
         self.forms = {}
         if self.sections:
-            self.setMinimumWidth(690)
+            self.setMinimumWidth(770)
             self.setWindowTitle("BAXY 16S test recipe")
             heading.setText("BAXY 16S test recipe")
             self.tabs = QTabWidget()
@@ -966,8 +966,8 @@ class PdiPage(QWidget):
         self.akasa_serial.setVisible(not can)
         self.akasa_action.setVisible(not can)
         self.table.setColumnHidden(1, can)
-        self.table.setColumnHidden(6, can)
-        self.result_tiles["cutoff_v"].setVisible(not can)
+        self.table.setColumnHidden(6, False)
+        self.result_tiles["cutoff_v"].show()
         for col, title in ((4, "Point 2 V"), (5, "Point 2 A")):
             self.table.horizontalHeaderItem(col).setText(title if can else TABLE_COLUMNS[col])
         self.instrument_status.setText("Check the Maynuo and EIC with charger off.")
@@ -1102,7 +1102,7 @@ class PdiPage(QWidget):
             if key in ("v53", "v55") and key in limits:
                 return f"Target {limits[key]:g} V"
             if key == "cutoff":
-                return "Timeout, restart and STOP"
+                return "Taper, cutoff and CAN timeout"
         if key == "ocv":
             return "Open circuit"
         if key == "v53":
@@ -1127,8 +1127,9 @@ class PdiPage(QWidget):
             self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
             self.can_note.setText(f"Maynuo + EIC + CAN   /   {recipe.request_v:g} V OCV   /   "
                                   f"SOC {recipe.soc1}% then {recipe.soc2}%   /   {recipe.current:g} A at "
-                                  f"{recipe.cv1:g} and {recipe.cv2:g} V   /   {recipe.pause_s} s pause, restart and STOP")
-            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Timeout / STOP")):
+                                  f"{recipe.cv1:g} and {recipe.cv2:g} V   /   CC from {recipe.start:g} A, "
+                                  f"{recipe.hold:g} s per step   /   {recipe.pause_s} s pause, restart and STOP")
+            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Cutoff / timeout")):
                 self.phase_tiles[key].title.setText(title)
         self.trace.set_recipe(recipe)
 
@@ -2030,6 +2031,9 @@ class PdiPage(QWidget):
             if can.get("soc_echoes"):
                 soc = " then ".join(f"{value}%" for value in can["soc_echoes"])
                 lines.append(f"SOC echo {soc}   /   LCD {'confirmed' if can.get('lcd_confirmed') else 'unconfirmed'}")
+            if can.get("auto_cutoff"):
+                lines.append(f"Automatic cutoff at {result.details['cutoff_set_a']:.1f} A demand after "
+                             f"{can['cutoff_delay_s']:g} s   /   last loaded {result.details['last_loaded_v']:.3f} V")
             if "pause_elapsed_s" in can:
                 lines.append(f"CAN pause {can['pause_elapsed_s']:g} s   /   {can['timeout_v']:g} V   /   "
                              f"Restart {'verified' if can.get('restart_verified') else 'unverified'}")

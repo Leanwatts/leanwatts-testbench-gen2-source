@@ -72,7 +72,7 @@ class PdiGuiTests(unittest.TestCase):
         editor = RecipeDialog(svc)
         self.addCleanup(editor.deleteLater)
         self.assertEqual([editor.tabs.tabText(n) for n in range(editor.tabs.count())],
-                         ["1  CAN + EIC", "2  OCV", "3  SOC", "4  Load + EIC", "5  Timeout + STOP"])
+                         ["1  CAN + EIC", "2  OCV", "3  SOC", "4  Load + EIC", "5  Cutoff", "6  Timeout + STOP"])
         self.assertFalse(w.pdi_page.eic_port.isHidden())
         self.assertEqual(editor.adapter.currentData(), "waveshare")
         self.assertIn("540 W", editor.power.text())
@@ -89,7 +89,7 @@ class PdiGuiTests(unittest.TestCase):
             w.pdi_variant.setCurrentIndex(index)
             w.gen1_card.click()
             w.pdi_recipes.refresh()
-            self.assertEqual(w.pdi_recipes.categories.count(), 5 if index else 0)
+            self.assertEqual(w.pdi_recipes.categories.count(), 6 if index else 0)
             values = w.pdi_controller.service.recipe().to_dict()
             if index:
                 self.assertEqual(values["minimum"], 9)
