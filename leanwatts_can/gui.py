@@ -40,6 +40,7 @@ from .outbox import Outbox
 from .outbox_service import OutboxService, PdiOutboxService
 from .pdi_controller import PdiController
 from .pdi_page import PdiPage, PdiRecipesPage, PdiReportsPage
+from .test_reports_page import TestReportsPage
 from .appearance_settings import AppearanceSettings
 from .about_page import AboutPage
 from .branding import app_icon, logo_label, footer_widget
@@ -153,6 +154,7 @@ class CalibrationWindow(QMainWindow):
         self.home_page = self._make_home()
         self.pdi_recipes = PdiRecipesPage(self.pdi_page)
         self.pdi_reports = PdiReportsPage(self.pdi_page)
+        self.test_reports = self._make_test_reports()
         self.workspace = "home"
         for name, page in (("Home", self.home_page),
                           ("Auto Calibration Session", self.operator_page),
@@ -160,6 +162,7 @@ class CalibrationWindow(QMainWindow):
                           ("PDI", self.pdi_page), ("Recipes", self.pdi_recipes), ("All Sessions Reports", self.pdi_reports),
                           ("Firmware Programming", self.firmware_page),
                           ("Variant Recipes", self.recipes), ("History && Reports", self.history_page),
+                          ("Test reports", self.test_reports),
                           ("Load Setup", self.load_setup), ("Manual Calibration", self.legacy_page),
                           ("Settings", self.settings_page)):
             self.tabs.addTab(page, name)
@@ -192,6 +195,40 @@ class CalibrationWindow(QMainWindow):
         self.update_page.install_started.connect(self.close)
         self.tabs.currentChanged.connect(self._tab_changed)
         self._select_workspace("home")
+
+    def _make_test_reports(self):
+        """The Test reports tab (asked by the owner, 2026-12-22). It only reads: Ops, the outbox counts and the PDI
+        records of this bench. It shares the work-order list and its cache with the session pages."""
+        page = TestReportsPage(self.dashboard_settings.client, data_dir=self.data_dir)
+        page.fetch_work_orders = self.fetch_work_orders
+        page.session_work_order = self._session_work_order
+        page.unsent_counts = lambda: tuple(sum(len(items(box)) for box in (self.outbox, self.pdi_outbox))
+                                           for items in (lambda box: box.pending_items(), lambda box: box.dead_items()))
+        page.bench_service = lambda: self.pdi_controller.service
+        page.is_busy = self._run_active
+        page.stop_run = self._stop_shortcut
+        page.local_only = lambda: self.workspace == "pdi" and self.pdi_page.variant == "baxy"
+        page.serial_report_requested.connect(self.pdi_page.serial_report_requested)
+        self.pdi_page.work_order_report_requested.connect(self._open_work_order_report)
+        for service in (self.outbox_service, self.pdi_outbox_service):
+            service.changed.connect(page.results_changed)
+        self.pdi_controller.queue_changed.connect(page.results_changed)
+        return page
+
+    def _session_work_order(self):
+        """The work order of the session that is open in this workspace, or ''."""
+        if self.workspace == "pdi":
+            session = self.pdi_controller.session
+            return (session.work_order or "") if session is not None and session.mode == "wo" else ""
+        return self.operator_page.work_order.text() if self.session_store.is_open() else ""
+
+    def _open_work_order_report(self, work_order):
+        self.test_reports.open_work_order(work_order)
+        self.tabs.setCurrentWidget(self.test_reports)
+
+    def _run_active(self):
+        return any(owner is not None and owner.busy for owner in (self.operator_page, getattr(self, "test_controller", None),
+                                                                 getattr(self, "firmware_controller", None), self.pdi_controller))
 
     def _make_home(self):
         home = QWidget()
@@ -265,6 +302,9 @@ class CalibrationWindow(QMainWindow):
             page = self.tabs.widget(index)
             common = page in (self.home_page, self.settings_page)
             pdi = page in (self.pdi_page, self.pdi_recipes, self.pdi_reports)
+            if page is self.test_reports:
+                self.tabs.setTabVisible(index, key != "home")
+                continue
             self.tabs.setTabVisible(index, common or (pdi and key == "pdi") or (not pdi and key == "eol"))
 
     def _close_foreign_session(self, person):
@@ -289,6 +329,7 @@ class CalibrationWindow(QMainWindow):
         page.stage.setText("Signed out")
         page.detail.setText("")
         self.pdi_page.reset_person_state()
+        self.test_reports.reset()
         self._select_workspace("home")
 
     # ---- who is signed in (Ops sign-in at start-up; see startup_gate.py and current_operator.py)
@@ -614,6 +655,7 @@ class CalibrationWindow(QMainWindow):
         self._closing = True
         self.outbox_service.stop()
         self.pdi_outbox_service.stop()
+        self.test_reports.dispose()
         self.pdi_page.dispose()
         self.dashboard_page.dispose()
         self.operator_page.dispose()

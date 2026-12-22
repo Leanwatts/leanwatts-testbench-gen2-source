@@ -331,7 +331,7 @@ class LiveAutomationUiTests(unittest.TestCase):
             for control in controls:
                 self.assertTrue(control.isVisible(), control.objectName() or str(control))
                 self.assertTrue(w.rect().contains(control.mapTo(w, control.rect().bottomRight())), control.objectName() or str(control))
-        self.assertEqual(sum(w.tabs.isTabVisible(i) for i in range(w.tabs.count())), 9)
+        self.assertEqual(sum(w.tabs.isTabVisible(i) for i in range(w.tabs.count())), 10)
 
 
 if __name__ == "__main__":

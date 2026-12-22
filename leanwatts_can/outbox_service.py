@@ -121,7 +121,7 @@ class OutboxService(QObject):
         return client.post_report(dict(body, report_html=html), client_report_id=item.client_report_id)
 
     def tick(self, now, busy=None):
-        """Send each due item in order. Network and server errors back off and stop this tick;
+        """Send each due item in order. Network and server errors and a busy Ops (429) back off and stop this tick;
         an auth error pauses the queue; a definitive refusal dead-letters that one item."""
         summary = {"sent": 0, "failed": 0, "dead": 0, "stopped": ""}
         busy = busy or self._busy_check

@@ -43,6 +43,7 @@ and the code reports it as `persistence_verified: false`.
 | Firmware Programming | `FirmwarePage` (alias `FirmwareProgrammingPage`, `firmware_page.py:177,461`) | `FirmwareController` `firmware_controller.py:32` | GD-Link CLI flashing. Never part of calibration. |
 | Variant Recipes | `RecipePage` `recipe_page.py:66` | — | Edits `profiles.json`. Shares the manual CAN controls with the legacy page. |
 | History & Reports | `SessionHistoryPage` `session_history.py:41` | — | Lists session reports, plus legacy per-run reports from `data/reports`. |
+| Test reports (PDI and EoL workspaces) | `TestReportsPage` `test_reports_page.py` | none, read only | One work order from Ops: six counts, every serial, PDF/CSV download, and a window per serial (`SerialReportDialog`). Stays enabled while a test runs. |
 | Load Setup | `LoadSetupPage` `load_setup.py:25` | own probe executor | COM port, fixed M8437B profile, duty bounds. |
 | Manual Calibration | `LegacyChargerPage` `legacy_page.py:103` (+ mixin `LivePageSupport` `live_page_support.py:17`) | own live executor | Original vendor-layout UI. Modes: Simulation / Live receive-only / Live manual. |
 | Settings | `QTabWidget` | — | Sub-tabs: `AccountSettings` `account_settings.py:189`, `UpdateSettingsPage` `update_settings.py:17`, `AppearanceSettings` `appearance_settings.py:11`, `AboutPage` `about_page.py:13`. |
@@ -86,6 +87,21 @@ Only one workspace may own the instruments at a time. This is enforced by `_work
 | `workspace_identity.py` | Operator sign-in and variant context for the Test and Firmware workspaces. |
 | `operator_page.py` | **Not wired into the GUI.** Older compact operator page, imported only by `tests/test_operator_page.py`. |
 | `theme.py`, `branding.py` | Light/dark design system, `appearance.json`, logo and icon assets. |
+
+**Test reports from Ops** (asked by the owner, 2026-12-22)
+
+| Module | Role |
+|---|---|
+| `test_reports_data.py` | Pure (no Qt). Validates the two answers strictly (a bad row is left out and counted), filter / search / sort, wording, scan and QR-link parsing, safe file names, whole-file saves. Results, limits, counts, order and suggestions come from Ops and are never worked out here. |
+| `test_reports_jobs.py` | `LatestJobs`: daemon worker threads (a stuck download never keeps a closed app alive) where only the newest request of a slot is delivered to the GUI thread. `choose_path`: the save window, or the Downloads folder while a test runs so nothing covers Stop. |
+| `test_reports_page.py` | The tab. Opens on the open session's work order, shares the work-order list and cache, keeps the last report on screen with its time when Ops cannot be reached, and refreshes quietly (at most every 15 s) after an outbox has sent results. |
+| `serial_report_dialog.py` | One reused window per page. Previous / Next follow the list as shown. When `PdiService.has_attempt` finds the attempt on this bench, "Readings and log on this bench" opens `SerialDetailDialog`. |
+| `stop_in_window.py` | `StopButton`: windows that can cover the main window's Stop show their own while a test runs, and Escape in them stops the test. Used by both serial windows. |
+
+`dashboard_client.py` adds `work_order_test_report`, `serial_test_report` and the PDF / CSV downloads. A 404 without the
+route's own `unknown_...` code, or a 405, is kind `not_deployed`: Ops is older than these pages. A 429 is kind
+`throttled`: the outboxes keep the result and retry it, because reading reports and sending results share one key's budget. Serial-level data stays
+in memory; only a file the operator asks for is written.
 
 **Production flow and sessions**
 

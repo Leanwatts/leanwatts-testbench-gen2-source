@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from . import serial_detail as sd
 from . import theme
+from .stop_in_window import StopButton
 
 BIG = 17          # body text, px: operators read from a distance
 HUGE = 34         # result banner, px
@@ -61,7 +62,7 @@ def suggestions_html(suggestions, result, size=BIG) -> str:
 class SerialDetailDialog(QDialog):
     report_problem_requested = Signal(dict)   # {"work_order", "serial", "session_id", "attempt_id"}
 
-    def __init__(self, detail, parent=None):
+    def __init__(self, detail, parent=None, *, is_busy=lambda: False, stop=lambda: None):
         super().__init__(parent)
         self.detail = detail
         self.setObjectName("SerialDetailDialog")
@@ -79,7 +80,11 @@ class SerialDetailDialog(QDialog):
         self.banner.setObjectName("SerialBanner")
         self.banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.banner.setMinimumHeight(70)
-        root.addWidget(self.banner)
+        self.stop_button = StopButton(self, is_busy, stop)
+        top = QHBoxLayout()
+        top.addWidget(self.banner, 1)
+        top.addWidget(self.stop_button)
+        root.addLayout(top)
         self.plain = _label(size=BIG + 1)
         root.addWidget(self.plain)
         grid = QGridLayout()
@@ -330,7 +335,12 @@ class SerialDetailDialog(QDialog):
     def showEvent(self, event):
         # Nothing listens yet (the integrator has not connected it): hide the button rather than show a dead one.
         self.report_button.setVisible(self._report_connected())
+        self.stop_button.window_shown()
         super().showEvent(event)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.stop_button.window_hidden()
 
     def closeEvent(self, event):
         if self.trace is not None:
@@ -365,7 +375,7 @@ def open_for_page(page, row=None):
     except Exception as exc:
         page.set_banner(f"Could not open the details: {exc}")
         return None
-    dialog = SerialDetailDialog(detail, page)
+    dialog = SerialDetailDialog(detail, page, is_busy=lambda: page.controller.busy, stop=lambda: page.controller.stop())
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     forward = getattr(page, "serial_report_requested", None)
     if forward is not None and page.isSignalConnected(QMetaMethod.fromSignal(forward)):
