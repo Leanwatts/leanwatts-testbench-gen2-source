@@ -226,11 +226,11 @@ class CalibrationWindow(QMainWindow):
             button.clicked.connect(lambda: self._select_workspace(key))
             return button
 
-        self.gen1_card = card("pdi", "SKD/ SF chargers PDI", "Choose a customer and charger", "Open PDI")
+        self.gen1_card = card("pdi", "SKD/ SF chargers PDI", "Select the PDI recipe", "Open PDI")
         self.pdi_variant = QComboBox(self.gen1_card)
         self.pdi_variant.setAccessibleName("Customer and charger")
         self.pdi_variant.addItem("AKASA · 57 V / 25 A", "akasa")
-        self.pdi_variant.addItem("BAXY/CE · Gen2 4855 LCD", "baxy")
+        self.pdi_variant.addItem("BAXY/CE 16S · 4855 LCD + EIC", "baxy")
         self.gen1_card.layout().insertWidget(2, self.pdi_variant)
         self.gen2_card = card("eol", "Gen-2 EoL Calibration", "Calibrate chargers, run tests, program firmware and review reports.", "Open calibration")
         return home

@@ -112,14 +112,23 @@ class RecipeDialog(QDialog):
         self.sections = getattr(service, "sections", ())
         self.forms = {}
         if self.sections:
+            self.setMinimumWidth(690)
+            self.setWindowTitle("BAXY 16S test recipe")
+            heading.setText("BAXY 16S test recipe")
             self.tabs = QTabWidget()
             body.addWidget(self.tabs)
             for title, keys in self.sections:
                 panel = QWidget()
                 section = QFormLayout(panel)
+                section.addRow(caption(service.instructions[self.tabs.count()]))
                 self.tabs.addTab(panel, title)
                 for k in keys:
                     self.forms[k] = section
+            self.adapter = QComboBox()
+            self.adapter.addItem("ZLG USBCAN-I", "zlg")
+            self.adapter.addItem("Waveshare USB-CAN-B · CAN1", "waveshare")
+            self.adapter.setCurrentIndex(self.adapter.findData(current.get("adapter", "zlg")))
+            self.forms["index"].addRow("CAN adapter", self.adapter)
             self.import_button = QPushButton()
             self.import_button.clicked.connect(self._install_station)
             self.forms["index"].addRow(self.import_button)
@@ -142,8 +151,7 @@ class RecipeDialog(QDialog):
             for key in ("cv1", "cv2", "current"):
                 self.spins[key].valueChanged.connect(self._power_preview)
             self._power_preview()
-            if any(not current.get(k) for k in service.required_limits):
-                self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(0)
         else:
             body.addLayout(form)
         self.error = theme.NoticeLabel("danger")
@@ -159,8 +167,10 @@ class RecipeDialog(QDialog):
     def _station_status(self):
         from .pdi.station import Profile
         try:
-            Profile.read()
-            self.import_button.setText("Local profile verified")
+            if Profile.read().soc_id is None:
+                self.import_button.setText("Upgrade to the 16S profile with SOC")
+                return
+            self.import_button.setText("Local 16S profile verified")
             self.import_button.setEnabled(False)
         except ValueError:
             self.import_button.setText("Install local CAN profile…")
@@ -171,7 +181,10 @@ class RecipeDialog(QDialog):
                                         QLineEdit.EchoMode.Password)
         if ok:
             try:
-                Profile(code).install()
+                profile = Profile(code)
+                if profile.soc_id is None:
+                    raise ValueError("The 16S profile must support SOC.")
+                profile.install()
                 self._station_status()
                 self.error.clear()
             except (ValueError, OSError) as exc:
@@ -183,10 +196,15 @@ class RecipeDialog(QDialog):
         self.power.setText(f"DC load at {a:g} A  ·  Point 1  {watts[0]:,.0f} W  ·  Point 2  {watts[1]:,.0f} W")
 
     def values(self):
-        return {key: (int(round(spin.value())) if key == "count" else round(spin.value(), 6))
-                for key, spin in self.spins.items()}
+        values = {key: (int(round(spin.value())) if key == "count" else round(spin.value(), 6))
+                  for key, spin in self.spins.items()}
+        if self.sections:
+            values["adapter"] = self.adapter.currentData()
+        return values
 
     def _defaults(self):
+        if self.sections:
+            self.adapter.setCurrentIndex(self.adapter.findData("waveshare"))
         for key, _label, default, *_ in self.fields:
             self.spins[key].setValue(float(default))
 
@@ -195,8 +213,6 @@ class RecipeDialog(QDialog):
             self.saved = self.service.save_recipe(self.values())
         except ValueError as exc:
             self.error.setText(str(exc))
-            if self.sections:
-                self.tabs.setCurrentIndex(1)
             return
         self.accept()
 
@@ -233,6 +249,8 @@ class PdiRecipesPage(QWidget):
     def _filter_fields(self, index):
         sections = getattr(self, "_sections", ())
         keys = sections[index][1] if 0 <= index < len(sections) else None
+        if keys and hasattr(self, "_step_notes"):
+            self.note.setText(self._step_notes[index])
         for row, (key, *_) in enumerate(getattr(self, "_fields", ())):
             self.table.setRowHidden(row, keys is not None and key not in keys)
 
@@ -266,7 +284,9 @@ class PdiRecipesPage(QWidget):
         values = service.recipe().to_dict()
         self.note.setText("OCV  →  CV 53 V  →  CV 55 V  →  CC taper in 0.1 A steps. Changes apply to future tests.")
         if self.page.variant == "baxy":
-            self.note.setText(service.description)
+            name = "Waveshare USB-CAN-B" if values["adapter"] == "waveshare" else "ZLG USBCAN-I"
+            self._step_notes = [f"{name}   /   {note}" for note in service.instructions]
+            self._filter_fields(self.categories.currentIndex())
         for row, (key, label, default, low, high, _) in enumerate(fields):
             saved = values.get(key, default)
             display = "Set before testing" if key in getattr(service, "required_limits", ()) and not saved else f"{saved:g}"
@@ -914,7 +934,7 @@ class PdiPage(QWidget):
 
     @property
     def variant_title(self):
-        return "BAXY/CE · Gen2 4855 LCD" if self.variant == "baxy" else "AKASA 57 V / 25 A"
+        return "BAXY/CE 16S · Gen2 4855 LCD + EIC" if self.variant == "baxy" else "AKASA 57 V / 25 A"
 
     def select_variant(self, variant):
         if self.controller.session is not None or self.controller.busy:
@@ -936,10 +956,11 @@ class PdiPage(QWidget):
         self.akasa_action.setVisible(not can)
         self.table.setColumnHidden(1, can)
         self.table.setColumnHidden(6, can)
+        self.result_tiles["cutoff_v"].setVisible(not can)
         for col, title in ((4, "Point 2 V"), (5, "Point 2 A")):
             self.table.horizontalHeaderItem(col).setText(title if can else TABLE_COLUMNS[col])
         self.instrument_status.setText("Check the Maynuo and EIC with charger off.")
-        self.can_note.setText("BAXY/CE · Automatic CAN check and shutdown. Serial verification is read-only.")
+        self.can_note.setText("BAXY 16S requires Maynuo, EIC and CAN. Scan the exact OEM serial.")
         self.can_note.setVisible(can)
         for key in PHASES:
             self.phase_tiles[key].title.setText(PHASE_TITLES[key])
@@ -1070,7 +1091,7 @@ class PdiPage(QWidget):
             if key in ("v53", "v55") and key in limits:
                 return f"Target {limits[key]:g} V"
             if key == "cutoff":
-                return "CAN stop and load OFF"
+                return "Timeout, restart and STOP"
         if key == "ocv":
             return "Open circuit"
         if key == "v53":
@@ -1093,7 +1114,10 @@ class PdiPage(QWidget):
                                "peak_min": getattr(recipe, "peak_min", None)}
         if self.variant == "baxy" and recipe is not None:
             self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
-            for key, title in zip(PHASES, ("01  CAN + OCV", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Shutdown")):
+            self.can_note.setText(f"Maynuo + EIC + CAN   /   {recipe.request_v:g} V OCV   /   "
+                                  f"SOC {recipe.soc1}% then {recipe.soc2}%   /   {recipe.current:g} A at "
+                                  f"{recipe.cv1:g} and {recipe.cv2:g} V   /   {recipe.pause_s} s pause, restart and STOP")
+            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Timeout / STOP")):
                 self.phase_tiles[key].title.setText(title)
         self.trace.set_recipe(recipe)
 
@@ -1342,7 +1366,8 @@ class PdiPage(QWidget):
                                            "list, then press Check connection again.")
             return
         self._select_port(self.load_port, load)
-        self.instrument_status.setText("Checking both instruments (read only)...")
+        self.instrument_status.setText("Checking CAN, Maynuo and EIC (read only)..." if self.variant == "baxy"
+                                       else "Checking both instruments (read only)...")
         self.controller.check_instruments(load, eic)
 
     def _on_checked(self, check, error):
@@ -1361,6 +1386,9 @@ class PdiPage(QWidget):
             return
         if RecipeDialog(service, self).exec() == QDialog.DialogCode.Accepted:
             self._load_recipe()
+            if self.variant == "baxy" and self.controller.session is None:
+                self._instruments_ok = False
+                self.instrument_status.setText("Recipe saved. Check CAN, Maynuo and EIC with the charger OFF.")
 
     def _start_session(self):
         self.start_error.clear()
@@ -1891,11 +1919,19 @@ class PdiPage(QWidget):
         """Modal; the worker thread waits for the answer. Overridden in tests."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Switch the charger on")
+        if kind == "station_lcd":
+            return QMessageBox.question(self, "Confirm the SOC display", text,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+        current = kind == "station_current"
+        box.setWindowTitle("Confirm recipe current" if current else "Switch the charger on")
         box.setText(text or "Switch the charger on now.")
-        box.setInformativeText("Press the button only after the charger is on. Press Cancel to stop the test.")
-        proceed = box.addButton("Charger is on", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Cancel test", QMessageBox.ButtonRole.RejectRole)
+        box.setInformativeText("Keep the charger OFF until prompted. Confirm only while supervising the bench."
+                               if current else "Press the button only after the charger is on. Press Cancel to stop the test.")
+        proceed = box.addButton("Confirm recipe" if current else "Charger is on", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Cancel test", QMessageBox.ButtonRole.RejectRole)
+        if current:
+            box.setDefaultButton(cancel)
         box.exec()
         return box.clickedButton() is proceed
 
@@ -1974,6 +2010,14 @@ class PdiPage(QWidget):
         if self.variant == "baxy":
             can = result.details.get("can", {})
             lines.append(f"CAN · FW {can.get('firmware', '—')} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
+            if can.get("soc_echoes"):
+                soc = " then ".join(f"{value}%" for value in can["soc_echoes"])
+                lines.append(f"SOC echo {soc}   /   LCD {'confirmed' if can.get('lcd_confirmed') else 'unconfirmed'}")
+            if "pause_elapsed_s" in can:
+                lines.append(f"CAN pause {can['pause_elapsed_s']:g} s   /   {can['timeout_v']:g} V   /   "
+                             f"Restart {'verified' if can.get('restart_verified') else 'unverified'}")
+            if "final_v" in can:
+                lines.append(f"Final output {can['final_v']:g} V   /   STOP {'verified' if can.get('stopped') else 'unverified'}")
         self.result_detail.setText("\n".join(str(item) for item in lines))
         self.result_detail.setToolTip(self.result_detail.text())
         self.reason_box.setStyleSheet(self._reason_css(key))

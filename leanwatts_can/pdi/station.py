@@ -11,32 +11,47 @@ from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
 
+PIN_16S = "7e27b1fc661aaf87a4e66918317042a4ec732af777afa0839d4fa44e2d444f81"
+
+
+def verify_station_driver():
+    dll = MonitorClient(adapter="waveshare").sdk_dir / "ControlCAN.dll"
+    try:
+        digest = hashlib.sha256(dll.read_bytes()).hexdigest()
+    except OSError:
+        raise ValueError("BAXY 16S requires the private station driver in " + str(dll.parent)) from None
+    if digest != "7c267a7fe105b880a50c710af141a5fb769638aea6ac952b42e525462e1df023":
+        raise ValueError("BAXY 16S driver does not match the approved station version.")
+
 
 class Profile:
     def __init__(self, code):
         self.code = code.strip()
-        if hashlib.sha256(self.code.encode()).hexdigest() != PIN:
+        digest = hashlib.sha256(self.code.encode()).hexdigest()
+        if digest not in (PIN, PIN_16S):
             raise ValueError("Incorrect station profile. Import the approved profile in Recipes.")
         fields = self.code.split("-")
         self.ids = tuple(int(x, 16) for x in fields[1:5])
         (self.rate, ms, _, _, _, _, _, self.volt, self.amp, self.flags, self.fault, self.off,
-         self.fw, self.temp, self.bias, self.count, self.seq, self.start, self.scale) = map(int, fields[5:])
+         self.fw, self.temp, self.bias, self.count, self.seq, self.start, self.scale) = map(int, fields[5:24])
+        self.soc_id = int(fields[24], 16) if digest == PIN_16S else None
         self.period = ms / 1000
 
     @staticmethod
-    def path():
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Leanwatts" / "Protocols" / (PIN[:16] + ".lwp")
+    def path(pin=PIN):
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Leanwatts" / "Protocols" / (pin[:16] + ".lwp")
 
     @classmethod
     def read(cls):
         try:
-            with cls.path().open(encoding="utf-8") as f:
+            path = cls.path(PIN_16S)
+            with (path if path.exists() else cls.path()).open(encoding="utf-8") as f:
                 return cls(f.read(513))
         except OSError:
             raise ValueError("Install the local CAN profile under Recipes → CAN.") from None
 
     def install(self):
-        dest = self.path()
+        dest = self.path(PIN_16S) if self.soc_id is not None else self.path()
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
             tmp = Path(f.name)
@@ -51,15 +66,21 @@ class Receiver:
     def __init__(self, profile, recipe, serial):
         self.p, self.r, self.serial = profile, recipe, serial
         self.info = dict(verified=False, stopped=False)
+        self.info["adapter"] = recipe.adapter
+        self.limit = min(5, recipe.current)
+        self.reset_identity()
+
+    def reset_identity(self):
+        self.info["verified"] = False
         self.seen = {}
-        self.parts = []
+        self.parts = {}
         self.was_running = False
         self.matches = 0
         self.idle = False
         self.status_time = -1
         self.last_part = -1
 
-    def feed(self, batch, now):
+    def feed(self, batch, now, *, stopping=False, paused=False):
         p = self.p
         if batch["dropped_malformed"] or len(batch["frames"]) >= 256:
             raise CycleAbort("CAN receive data lost or backlogged")
@@ -67,6 +88,8 @@ class Receiver:
             ident = f["id"]
             if f["error"]:
                 raise CycleAbort("CAN bus error")
+            if ident == p.soc_id:
+                raise CycleAbort("Conflicting SOC controller")
             if ident not in p.ids:
                 continue
             kind = p.ids.index(ident)
@@ -75,11 +98,17 @@ class Receiver:
             d = bytes(f["data"])
             if kind == 1:
                 flags = d[p.flags]
+                self.info["soc_echo"] = d[5]
                 v, a = [int.from_bytes(d[i:i+2], "big") / p.scale for i in (p.volt, p.amp)]
                 self.idle = bool(flags & p.off) and a == 0
-                self.was_running |= self.info["verified"] and not bool(flags & p.off)
+                self.was_running = not bool(flags & p.off)
+                if not (stopping or paused) and self.info["verified"] and not self.was_running:
+                    raise CycleAbort("Unexpected stopped status")
                 self.status_time = now
-                if flags & p.fault or v > self.r.request_v or a > self.r.maximum or v*a > 3100:
+                self.info.update(dc_v=v, dc_a=a, flags=flags)
+                fault_mask = p.fault & ~0x10 if paused else p.fault
+                if (flags & fault_mask or v >= self.r.trip_v
+                        or a > min(self.r.maximum, self.limit) or v*a > self.r.max_w):
                     raise CycleAbort("CAN fault or charger outside approved limits")
             elif kind == 2:
                 self.info.update(firmware=d[p.fw], temperature_c=d[p.temp]-p.bias)
@@ -87,19 +116,27 @@ class Receiver:
                     raise CycleAbort("Firmware mismatch")
             else:
                 number = d[p.seq]
-                if number == 1:
+                if number == 1 and self.parts:
                     self.parts.clear()
-                if number != len(self.parts)+1 or (self.parts and now-self.last_part > .4):
+                    self.matches = 0
+                    if self.info["verified"]:
+                        raise CycleAbort("Interrupted serial sequence")
+                # Waveshare captured complete bursts with out-of-order fragment numbers.
+                # Require a fresh first frame and one of each number within a single burst.
+                if (not 1 <= number <= p.count or number in self.parts
+                        or (number != 1 and not self.parts)
+                        or (self.parts and now-self.last_part > .4)
+                        or (self.r.adapter == "zlg" and p.soc_id is None and number != len(self.parts)+1)):
                     self.parts.clear()
                     self.matches = 0
                     if self.info["verified"]:
                         raise CycleAbort("Incomplete serial sequence")
                     continue
-                self.parts.append(d[p.start:])
+                self.parts[number] = d[p.start:]
                 self.last_part = now
-                if number != p.count:
+                if len(self.parts) != p.count:
                     continue
-                raw = b"".join(self.parts).rstrip(b"\0\xff ")
+                raw = b"".join(self.parts[n] for n in range(1, p.count+1)).rstrip(b"\0\xff ")
                 self.parts.clear()
                 if not raw or not raw.isascii() or not raw.decode().isprintable():
                     raise CycleAbort("Serial blank or invalid. Programming disabled.")
@@ -108,10 +145,16 @@ class Receiver:
                     raise CycleAbort("OEM serial mismatch")
                 self.matches += 1
             self.seen[kind] = now
-        fresh = all(now-self.seen.get(k, -100) <= timeout for k, timeout in ((1,.9),(2,.9),(3,1.4)))
-        if self.info["verified"] and not fresh:
+        if stopping or paused:
+            return
+        deadlines = ((1,.9),(2,.9),(3,1.4))
+        if self.r.adapter == "waveshare" or self.p.soc_id is not None:
+            deadlines = ((1,1.5),(2,1.5),(3,1.5))
+        fresh = all(now-self.seen.get(k, -100) <= timeout for k, timeout in deadlines)
+        if (self.info["verified"] and not fresh) or any(
+                k in self.seen and now-self.seen[k] > timeout for k, timeout in deadlines):
             raise CycleAbort("Charger CAN messages expired")
-        if fresh and self.matches >= 2 and self.idle:
+        if fresh and self.matches >= 2 and (self.idle or self.was_running):
             self.info.update(verified=True, ids=" ".join(f"{i:08X}" for i in p.ids[1:]))
 
 
@@ -120,55 +163,123 @@ class Session(Thread):
         super().__init__(daemon=True)
         self.rx, self.factory, self.cancel = rx, factory, cancel
         self.done, self.ready = Event(), Event()
+        self.connected, self.identify = Event(), Event()
+        self.approved, self.at_recipe = Event(), Event()
+        self.check_soc, self.soc_done = Event(), Event()
+        self.unloaded, self.paused = Event(), Event()
+        self.restart, self.restarted = Event(), Event()
+        self.last_tx = self.last_rx = 0
         self.error = ""
         self.beat = monotonic()
+        self.attempted = False
+
+    def _send_stops(self, bus, amps):
+        rx = self.rx
+        confirmations = 0
+        # A decode error must never prevent subsequent STOP attempts.
+        for _ in range(8):
+            try:
+                bus.station_request(rx.p.code, rx.r.request_v, amps, True)
+                rx.info["stop_count"] = rx.info.get("stop_count", 0) + 1
+                sent = monotonic()
+                Event().wait(rx.p.period)
+                rx.feed(bus.receive(), monotonic(), stopping=True)
+                confirmations = confirmations + 1 if rx.idle and rx.status_time > sent else 0
+                if confirmations >= 2:
+                    rx.info["idle_reports"] = True
+                    return
+            except Exception as exc:
+                self.error = self.error or str(exc) or "CAN stop unverified"
+                confirmations = 0
 
     def run(self):
         rx = self.rx
         p, r = rx.p, rx.r
         bus = None
-        active = False
+        amps = min(5, r.current)
         try:
-            bus = self.factory() if self.factory else MonitorClient(timeout=.6)
+            bus = self.factory() if self.factory else MonitorClient(timeout=.6, adapter=r.adapter)
             bus.open(index=r.index, channel=0)
             bus.start(bitrate=p.rate, listen_only=False)
-            active = True
-            begin = monotonic()
-            due = begin
+            self.connected.set()
+            while not self.identify.wait(.05):
+                if self.done.is_set() or self.cancel.is_set():
+                    return
+            # Reject faults or another controller before sending anything.
+            rx.feed(bus.receive(), monotonic())
+            if rx.status_time >= 0 and not rx.idle:
+                raise CycleAbort("Charger already active before START")
+            rx.reset_identity()
+            begin = due = monotonic()
+            soc_start = soc_due = unload_start = None
+            echoes = rx.info["soc_echoes"] = []
+            restarting = False
             while not self.done.is_set() and not self.cancel.is_set():
-                batch = bus.receive()
+                if self.attempted:
+                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set())
+                    self.last_rx = max(rx.seen.values(), default=0)
                 now = monotonic()
-                rx.feed(batch, now)
-                if now - self.beat > 4 or now - due > .5:
+                if now - self.beat > 4:
+                    raise CycleAbort("Station watchdog timeout")
+                if self.paused.is_set():
+                    if not self.restart.is_set():
+                        self.done.wait(.025)
+                        continue
+                    if now-self.last_rx < 1.5 or now-self.last_tx < r.pause_s:
+                        raise CycleAbort("Charger traffic during restart interlock")
+                    rx.reset_identity()
+                    self.paused.clear()
+                    restarting = True
+                    begin = due = now
+                if now - due > .5:
                     raise CycleAbort("Station watchdog timeout")
                 if not rx.info["verified"] and now-begin > 12:
-                    raise CycleAbort("Waiting for IDs, stopped status, firmware and OEM serial timed out")
+                    raise CycleAbort("Waiting for IDs, firmware and exact OEM serial timed out")
                 if now >= due:
                     if self.done.is_set() or self.cancel.is_set():
                         break
-                    hold = not rx.info["verified"]
-                    bus.station_request(p.code, r.request_v, r.current, hold)
-                    if not hold:
-                        self.ready.set()
+                    active = rx.info["verified"] and rx.was_running
+                    unloading = self.unloaded.is_set() and not restarting
+                    full = self.approved.is_set() and active and not unloading and not restarting
+                    amps = r.current if full else min(5, r.current)
+                    if unloading:
+                        if unload_start is None:
+                            unload_start = now
+                        elif active and rx.status_time > unload_start and now-unload_start >= 1:
+                            self.paused.set()
+                            continue
+                    self.attempted = True
+                    rx.limit = r.maximum if full else amps
+                    bus.station_request(p.code, r.request_v, amps, False)
+                    self.last_tx = monotonic()
+                    if active:
+                        (self.restarted if restarting else self.ready).set()
+                    if full:
+                        self.at_recipe.set()
+                    if self.check_soc.is_set() and not self.soc_done.is_set():
+                        value = (r.soc1, r.soc2)[len(echoes)]
+                        if soc_start is not None and now-soc_start > 8:
+                            raise CycleAbort(f"No matching CAN echo for {value}% SOC")
+                        if (soc_start is not None and now-soc_start >= 3 and rx.status_time > soc_start
+                                and rx.info.get("soc_echo") == value):
+                            echoes.append(value)
+                            soc_start = soc_due = None
+                            if len(echoes) == 2:
+                                self.soc_done.set()
+                        elif soc_due is None or now >= soc_due:
+                            if self.cancel.is_set() or self.done.is_set():
+                                break
+                            bus.station_soc(p.code, value)
+                            soc_start = soc_start or now
+                            soc_due = now + 1
                     due = now + p.period
                 self.done.wait(max(0, min(.025, due-monotonic())))
         except Exception as exc:
             self.error = str(exc) or "CAN communication lost"
         finally:
             try:
-                if active:
-                    confirmations = 0
-                    for _ in range(8):
-                        bus.station_request(p.code, r.request_v, r.current, True)
-                        sent = monotonic()
-                        Event().wait(p.period)
-                        rx.feed(bus.receive(), monotonic())
-                        confirmations = confirmations + 1 if rx.idle and rx.status_time > sent else 0
-                        if confirmations >= 2:
-                            rx.info["stopped"] = True
-                            break
-            except Exception:
-                self.error = self.error or "CAN stop unverified"
+                if self.attempted:
+                    self._send_stops(bus, amps)
             finally:
                 if bus:
                     try:
@@ -179,10 +290,49 @@ class Session(Thread):
 
 class StationCycle(PdiCycle):
     def __init__(self, *args, profile, factory, serial, **kwargs):
+        self.explicit_prompt = callable(kwargs.get("on_prompt"))
         super().__init__(*args, **kwargs)
         self.first_v, self.second_v, self.max_a = self.r.cv1, self.r.cv2, self.r.maximum
         self.worker = Session(Receiver(profile, self.r, serial), factory, self.stop)
         self.out.station = self.worker.rx.info
+
+    def run(self):
+        result = super().run()
+        if not self.worker.attempted:
+            return result
+        # Silence after STOP never proves shutdown. Keep the CAN check and
+        # independently verify the load terminals after the common OFF sequence.
+        low = 0
+        deadline = self.clock() + 12
+        try:
+            while result.off and result.local and self.clock() < deadline:
+                sample = self.load.read()
+                if sample.faults or sample.input_on or sample.remote or not abs(sample.i) < .05:
+                    break
+                result.station["final_v"] = sample.v
+                low = low + 1 if abs(sample.v) <= .1 else 0
+                if low == 5:
+                    break
+                self._sleep(.2)
+        except Exception as exc:
+            result.trace.append(f"Shutdown measurement failed: {exc}")
+        info = result.station
+        info["output_low"] = low == 5
+        info["stopped"] = bool(low == 5 and not self.worker.is_alive() and
+                               (info.get("idle_reports") or info.get("stop_count", 0) >= 4))
+        if low < 5:
+            result.status = "off_unverified"
+            result.why = (result.why + " · " if result.why else "") + "Verify charger output independently"
+        elif result.status == "complete" and self.worker.rx.p.soc_id is not None:
+            if self.stop.is_set() or not info["stopped"]:
+                result.status, result.why = "stopped", "Final STOP unverified or cancelled"
+            else:
+                self.on_phase("cutoff", "done")
+                info["lcd_confirmed"] = bool(self.on_prompt(
+                    "station_lcd", f"Did the charger LCD show {self.r.soc1}% followed by {self.r.soc2}%?"))
+                if not info["lcd_confirmed"]:
+                    result.status, result.why = "stopped", "LCD display not confirmed"
+        return result
 
     def guard(self):
         super().guard()
@@ -194,37 +344,138 @@ class StationCycle(PdiCycle):
     def _read(self):
         self.guard()
         sample = super()._read()
-        self.check(0 <= sample.v <= self.r.request_v and -.05 <= sample.i <= self.max_a
-                   and sample.v * sample.i <= 3100, "Load outside station limits")
+        self.check(0 <= sample.v < self.r.trip_v and -.05 <= sample.i <= self.max_a
+                   and sample.v * sample.i <= self.r.max_w, "Load outside station limits")
         return sample
 
     def collect_ocv(self):
-        self.log("Checking charger identity, firmware and serial")
-        self.worker.start()
-        while not self.worker.ready.wait(.05):
+        w = self.worker
+        self.guard()
+        self.log("Identifying charger at up to 5 A with load OFF")
+        self.on_phase("ocv", "running")
+        if w.rx.p.soc_id is not None:
+            sample = self._read()
+            self.check(not sample.input_on and abs(sample.i) < .05 and not sample.faults and sample.remote
+                       and sample.mode == "CV" and abs(sample.cv_set - self.first_v) < .005,
+                       "Load changed before START")
+        w.identify.set()
+        while not w.ready.wait(.05):
             self.guard()
-        deadline = monotonic() + 8
-        while not self.worker.rx.was_running:
-            self.guard()
-            self.check(monotonic() < deadline, "Charger did not acknowledge charge")
-            self.stop.wait(.04)
+            sample = self._read()
+            self.check(not sample.input_on and abs(sample.i)<.05 and not sample.faults
+                       and sample.remote and sample.mode == "CV"
+                       and abs(sample.cv_set - self.first_v)<.005, "Load changed during identification")
+            self.stop.wait(.05)
+        self.guard()
+        self.log(f"CAN verified. Firmware {w.rx.info['firmware']}, OEM {w.rx.serial}")
         super().collect_ocv()
+        self.guard()
+        if w.rx.p.soc_id is not None:
+            r = self.r
+            self.check(abs(self.out.ocv - r.request_v) <= r.voltage_tolerance, "OCV outside tolerance")
+            self.until = self.clock() + 25
+            self.log(f"Watch the LCD for {r.soc1}% followed by {r.soc2}%")
+            w.check_soc.set()
+            while not w.soc_done.wait(.05):
+                self._idle_sample("SOC display", self.first_v, require_voltage=True)
+                self.stop.wait(.1)
+            self.log("Both SOC echoes verified")
+        elif self.r.current > 5:
+            self.check(self.explicit_prompt and self.on_prompt(
+                "station_current", f"Verified {w.rx.serial}. Apply the {self.r.current:g} A recipe?"),
+                "Recipe current was not authorized")
+        self.guard()
+        w.approved.set()
+        while not w.at_recipe.wait(.05):
+            self.guard()
 
     def _sequence(self):
+        w = self.worker
         try:
+            self.guard()
+            self.log("Checking CAN adapter before load setup")
+            w.start()
+            while not w.connected.wait(.05):
+                self.guard()
+            if w.rx.p.soc_id is not None:
+                r = self.r
+                self.check(self.explicit_prompt and self.on_prompt(
+                    "station_current", f"Confirm the independent stop and bench ratings for {r.current:g} A "
+                    f"at {r.cv1:g} V then {r.cv2:g} V. Limits {r.trip_v:g} V, {r.maximum:g} A, {r.max_w:g} W. "
+                    f"Watch for {r.soc1}% then {r.soc2}% SOC. The load stays OFF during the timeout and restart."),
+                    "Test was not authorized")
             super()._sequence()
         finally:
-            w = self.worker
             if w.ident is not None:
                 w.done.set()
+                if w.attempted and self.out.touched:
+                    try:
+                        self.load.set_input(False)
+                    except Exception as exc:
+                        self.out.trace.append(f"Input OFF retry needed: {exc}")
                 w.join(4)
-                if w.is_alive() or not w.rx.info["stopped"]:
+                if w.is_alive() or (w.attempted and not w.rx.info.get("idle_reports")
+                                    and w.rx.info.get("stop_count", 0) < 4):
                     raise CycleAbort((w.error + " · " if w.error else "") + "CAN stop unverified")
                 if w.error or self.stop.is_set():
                     raise CycleAbort(w.error or "Cancelled")
-                self.on_phase("cutoff", "done")
+                if w.attempted and w.rx.p.soc_id is None:
+                    self.on_phase("cutoff", "done")
 
     def finish_points(self):
         self.guard()
         self.check(self.worker.rx.was_running, "No active charger status received")
         self.on_phase("cutoff", "running")
+        w, r = self.worker, self.r
+        if w.rx.p.soc_id is None:
+            return
+        self.load.set_input(False)
+        self.until = self.clock() + 8
+        # Allow CV recovery after load removal, with input and limits checked throughout.
+        while abs(self._idle_sample("Load OFF", self.second_v) - r.request_v) > r.voltage_tolerance:
+            self.stop.wait(.1)
+        w.unloaded.set()
+        while not w.paused.wait(.05):
+            self._idle_sample("Before CAN pause", self.second_v, require_voltage=True)
+            self.stop.wait(.1)
+        info = w.rx.info
+        self.log(f"All CAN requests paused for {r.pause_s} s. Checking Maynuo output.")
+        low = 0
+        self.until = self.clock() + r.pause_s + r.decay_s + 2
+        while True:
+            v = self._idle_sample("CAN timeout", self.second_v)
+            now = monotonic()
+            elapsed = now-w.last_tx
+            info.update(pause_elapsed_s=round(elapsed, 3), timeout_v=v,
+                        last_frame_s=round(w.last_rx-w.last_tx, 3))
+            low = low + 1 if abs(v) <= .1 else 0
+            if elapsed >= r.pause_s:
+                # Allow extra discharge time only when voltage is already below 1 V.
+                self.check(v < 1 and now-w.last_rx >= 1.5, "CAN timeout not confirmed. Restart inhibited")
+                self.check(elapsed <= r.pause_s+r.decay_s, "Output did not discharge. Restart inhibited")
+                if low >= 5:
+                    break
+            self.stop.wait(.2)
+        info["timeout_verified"] = True
+        self.log("Timeout confirmed. Restarting once at up to 5 A with load OFF.")
+        self.guard()
+        self.until = self.clock() + 15
+        w.restart.set()
+        readings = 0
+        while readings < 5:
+            v = self._idle_sample("CAN restart", self.second_v)
+            ok = w.restarted.is_set() and abs(v-r.request_v) <= r.voltage_tolerance
+            readings = readings + 1 if ok else 0
+            self.stop.wait(.2)
+        self.guard()
+        info.update(restart_verified=True, restart_v=v)
+        self.log("Restart confirmed. Sending STOP and checking output.")
+
+    def _idle_sample(self, step, cv, *, require_voltage=False):
+        self.guard()
+        m = self.measure(step)
+        self.check(not m["on"] and abs(m["i"]) < .05 and not m["faults"] and m["remote"]
+                   and m["mode"] == "CV" and abs(m["cv"]-cv) < .005, "Load changed during " + step)
+        if require_voltage:
+            self.check(abs(m["v"]-self.r.request_v) <= self.r.voltage_tolerance, "Output outside OCV tolerance")
+        return m["v"]

@@ -797,6 +797,8 @@ class PdiService:
         if ops is not None:
             det.update(recipe_source=ops.source, recipe_version=ops.version)
         shutdown_verified = bool(outcome.off and outcome.local)
+        if self.variant == "baxy":
+            shutdown_verified = shutdown_verified and bool(det["can"].get("stopped") and det["can"].get("output_low"))
         finished = _now_iso(self.clock)
         st.finish_attempt(aid, status="done", result=v.result, reasons=v.reasons, warnings=v.warnings, measurements=meas,
                           details=det, simulation=simulation, shutdown_verified=shutdown_verified, finished_at=finished)
