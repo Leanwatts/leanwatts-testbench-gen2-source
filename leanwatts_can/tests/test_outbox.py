@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from leanwatts_can import outbox as outbox_module
-from leanwatts_can.dashboard_client import DashboardError
+from leanwatts_can.dashboard_client import DashboardError, _status_error
 from leanwatts_can.outbox import Outbox, report_client_id
 from leanwatts_can.outbox_service import OutboxService, report_body
 
@@ -270,6 +270,19 @@ class ServiceTests(unittest.TestCase):
         self.service(FakeClient(err("server"))).tick(self.clock.now)
         self.assertEqual(self.box.dead_items(), [])
         self.assertEqual(len(self.box.pending_items()), 1)
+
+    def test_a_busy_ops_keeps_the_result_waiting(self):
+        """429: test-report reads share the key's budget with sending results, so this must never count as a refusal."""
+        self.queue(CID, "WO-S00429-1-001")
+        self.queue(CID2, "WO-S00429-1-002")
+        client = FakeClient(_status_error(429, "rate_limited", "Too many requests"))
+        service = self.service(client)
+        summary = service.tick(self.clock.now)
+        self.assertEqual((summary["failed"], summary["dead"], summary["stopped"]), (1, 0, "backoff"))
+        self.assertEqual(len(client.calls), 1)      # the rest of the queue waits too
+        self.assertEqual((len(self.box.pending_items()), self.box.dead_items()), (2, []))
+        self.clock.now += 3600
+        self.assertEqual(service.tick(self.clock.now)["sent"], 2)
 
     def test_rejected_and_too_large_go_to_dead_letter_and_queue_continues(self):
         self.queue(CID, "WO-S00429-1-001")

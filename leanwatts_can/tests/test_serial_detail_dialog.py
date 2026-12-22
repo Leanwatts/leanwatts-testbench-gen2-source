@@ -177,6 +177,24 @@ class PageHookupTests(PdiTestCase):
         self.b.run(self.sess, serial="25A712260002SB50AL", oem="WO-S00479-1-002")
         self.page.refresh_session()
 
+    def test_a_running_test_can_be_stopped_from_the_window(self):
+        self.fill()
+        d = dlg.open_for_page(self.page, 0)
+        self.addCleanup(d.close)
+        self.assertFalse(d.stop_button.isVisible())
+        with patch.object(self.controller, "stop") as stop:
+            self.controller._busy = True
+            try:
+                d.stop_button.refresh()
+                self.assertTrue(d.stop_button.isVisible())
+                d.stop_button.click()
+                d.activateWindow()
+                self.app.processEvents()
+                QTest.keyClick(d, Qt.Key.Key_Escape)
+                self.assertEqual((stop.call_count, d.isVisible()), (2, True))
+            finally:
+                self.controller._busy = False
+
     def test_double_click_opens_the_window_for_that_serial(self):
         self.fill()
         self.assertEqual(self.page.table.rowCount(), 2)
