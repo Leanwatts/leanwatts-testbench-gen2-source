@@ -35,7 +35,7 @@ STEPS = (
         ("soc2", "Second display (%)", 75, 0, 100, 1),
     )),
     ("4  Load + EIC", "Apply the confirmed current. Average five stable readings at each point with paired EIC power, PF "
-     "and efficiency. The 55 A rating applies through 54 V. Taper and automatic cutoff are disabled.", (
+     "and efficiency. The 55 A rating applies through 54 V.", (
         ("current", "Requested current (A)", 10, 1, 55, 0.1),
         ("minimum", "Minimum stable current (A)", 8, 0.1, 55, 0.1),
         ("maximum", "Maximum measured current (A)", 12, 1, 55, 0.1),
@@ -44,7 +44,13 @@ STEPS = (
         ("cv1", "First CV (V)", 52, 50, 55, 0.1),
         ("cv2", "Second CV (V)", 54, 51, 55.5, 0.1),
     )),
-    ("5  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
+    ("5  Cutoff", "Switch the load to CC with input OFF. Reduce demand by 0.1 A per step. "
+     "Expect automatic cutoff below 1 A with positive demand. Verify the last loaded voltage and output collapse. "
+     "After confirmation, restart with the load OFF for the timeout test.", (
+        ("start", "Taper start (A)", 1.2, 1.1, 1.5, 0.1),
+        ("hold", "Wait at each step (s)", 5, 5, 15, 1),
+    )),
+    ("6  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
      "Restart once at up to 5 A only after five readings at or below 0.1 V. "
      "Repeat STOP and verify output, input OFF and local control.", (
         ("pause_s", "CAN pause (s)", 15, 5, 30, 1),
@@ -60,6 +66,8 @@ class CanRecipe(Recipe):
     cv2: float = 54
     voltage_tolerance: float = 1
     current_tolerance: float = 2
+    start: float = 1.2
+    hold: int = 5
     peak_min: float = 7.999999
     current: float = 10
     request_v: float = 58.4
@@ -74,6 +82,10 @@ class CanRecipe(Recipe):
     firmware: int = EXPECTED_FIRMWARE
     index: int = 0
     adapter: str = "waveshare"
+
+    def taper_steps(self):
+        # Maintain a positive demand at every step, including the last one.
+        return [n / 10 for n in range(round(self.start * 10), 0, -1)]
 
     def to_dict(self):
         return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, **{k: getattr(self, k) for k, *_ in FIELDS}}
@@ -100,6 +112,8 @@ class CanRecipe(Recipe):
             raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
         if not 0 < r.minimum <= r.current <= r.maximum <= 55:
             raise ValueError("Set the approved minimum and maximum around the requested current.")
+        if r.current < r.start or r.start * r.request_v > r.max_w:
+            raise ValueError("Taper demand must fit the requested current and power limits.")
         if r.cv2 * r.current > r.max_w:
             raise ValueError("The requested load exceeds the DC power limit.")
         if r.soc1 == r.soc2:
@@ -121,7 +135,7 @@ class CanInspection(PdiService):
     sections = tuple((title, tuple(f[0] for f in fields)) for title, _, fields in STEPS)
     instructions = tuple(note for _, note, _ in STEPS)
     required_limits = ()
-    description = "BAXY 16S   /   CAN and EIC   /   OCV   /   SOC   /   Two CV points   /   Timeout, restart and STOP"
+    description = "BAXY 16S   /   CAN and EIC   /   OCV   /   SOC   /   Two CV points   /   Taper and cutoff   /   Timeout, restart and STOP"
 
     def __init__(self, data_dir, *, monitor_factory=None, load_factory=StationLoad.for_port, **kwargs):
         super().__init__(data_dir, load_factory=load_factory, **kwargs)
@@ -144,9 +158,12 @@ class CanInspection(PdiService):
         if profile.soc_id is None:
             raise ValueError("Install the local 16S profile with SOC support in Recipes.")
         try:
-            CanRecipe.parse(json.loads(row["value"]))
+            saved = json.loads(row["value"])
+            if not {"start", "hold"} <= saved.keys():
+                raise ValueError("Review the new taper settings.")
+            CanRecipe.parse(saved)
         except (ValueError, TypeError, AttributeError) as exc:
-            raise ValueError("Check and save the BAXY recipe before testing.") from exc
+            raise ValueError("Review step 5 (taper and cutoff) and save the BAXY recipe before testing.") from exc
         verify_station_driver()
         return profile
 
@@ -169,7 +186,7 @@ class CanInspection(PdiService):
     def grade_can(self, recipe, meas, det, outcome, simulation):
         info = det["can"] = getattr(outcome, "station", {})
         det["endpoint"] = "CAN STOP" if info.get("stopped") else "UNVERIFIED"
-        det["cutoff_source"] = None
+        det["cutoff_source"] = "Last stable loaded mean" if info.get("auto_cutoff") else None
         meas["max_power_w"] = max((q["power"] for q in outcome.rows if q.get("on") and q.get("power") is not None), default=None)
         reasons = [outcome.why] if outcome.why else []
         if not (outcome.off and outcome.local and info.get("stopped") and info.get("output_low")):
@@ -179,6 +196,10 @@ class CanInspection(PdiService):
         if outcome.status == "complete":
             if info.get("soc_echoes") != [recipe.soc1, recipe.soc2] or not info.get("lcd_confirmed"):
                 reasons.append("Check the SOC echo and LCD")
+            if not (info.get("auto_cutoff") and info.get("cutoff_restart_verified")
+                    and outcome.cutoff_set_a is not None and 0 < outcome.cutoff_set_a < 1
+                    and meas.get("cutoff_v") is not None):
+                reasons.append("Automatic cutoff or recovery unverified")
             if not info.get("timeout_verified") or not info.get("restart_verified"):
                 reasons.append("CAN timeout or restart unverified")
             for point in (1, 2):
@@ -189,6 +210,8 @@ class CanInspection(PdiService):
             return Verdict("SIMULATION" if simulation else "REVIEW", reasons)
         if outcome.ocv is None or abs(outcome.ocv - recipe.request_v) > recipe.voltage_tolerance:
             reasons.append("Open-circuit voltage outside tolerance")
+        if abs(meas["cutoff_v"] - recipe.request_v) > recipe.voltage_tolerance:
+            reasons.append("Final loaded voltage outside tolerance")
         for n, k in enumerate(("i53", "i55"), 1):
             target = (recipe.cv1, recipe.cv2)[n-1]
             measured = (meas.get("v" + k[1:]) or {}).get("v")
@@ -221,6 +244,8 @@ class CanInspection(PdiService):
                   "CAN stopped", "Charger temperature C", "Requested A", "BMS limit V", "Min A", "Max A", "OCV V"]
         for n in (1, 2):
             header.extend(f"Point {n} {field}" for field in ("Target V", "DC V", "DC A", "DC W", "AC V", "AC A", "AC W", "Hz", "PF", "Efficiency %"))
+        header.extend(["Taper start A", "Step hold s", "Last stable A", "Last loaded V", "Cutoff demand A",
+                       "Cutoff delay s", "Automatic cutoff", "Cutoff restart"])
         header.extend(["Adapter", "Voltage trip V", "Power limit W", "Voltage tolerance V", "Current tolerance A",
                        "SOC 1 %", "SOC 2 %", "SOC echoes %", "LCD confirmed", "Pause setting s", "Pause measured s",
                        "Last charger frame s", "Timeout V", "Timeout verified", "Restart V", "Restart verified",
@@ -241,6 +266,9 @@ class CanInspection(PdiService):
                 dc, ac = d.get("w" + suffix), d.get("ac_w" + suffix)
                 row.extend([r.get(f"cv{n}"), pt.get("v"), pt.get("a"), dc, pt.get("ac_v"), pt.get("ac_a"), ac,
                             d.get("hz" + suffix), pt.get("pf"), 100 * dc / abs(ac) if ac and dc is not None and pt.get("pf") else None])
+            row.extend([r.get("start"), r.get("hold"), d.get("last_stable_a"), d.get("last_loaded_v"),
+                        d.get("cutoff_set_a"), can.get("cutoff_delay_s"), can.get("auto_cutoff"),
+                        can.get("cutoff_restart_verified")])
             row.extend([r.get("adapter"), r.get("trip_v"), r.get("max_w"), r.get("voltage_tolerance"),
                         r.get("current_tolerance"), r.get("soc1"), r.get("soc2"),
                         " / ".join(map(str, can.get("soc_echoes", []))), can.get("lcd_confirmed"), r.get("pause_s"),

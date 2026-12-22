@@ -42,6 +42,14 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.18
+- BAXY 16S taper and automatic cutoff now precede the CAN timeout test.
+  Review and save recipe step 5 before testing. The default starts at 1.2 A
+  and steps down by 0.1 A every five seconds to a minimum demand of 0.1 A.
+  The station checks cutoff below 1 A and verifies shutdown before recovery.
+  Keep the independent stop available for both low-current restarts.
+  Supervised hardware validation with EIC is pending.
+
 WHAT IS NEW IN 1.2.17
 - Select BAXY/CE 16S on Home. Review the numbered recipe steps and save the limits.
   Connect Maynuo, EIC and CAN before starting. The station requires the private

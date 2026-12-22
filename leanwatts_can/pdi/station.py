@@ -3,10 +3,11 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
-from threading import Thread, Event
+from threading import Thread, Event, Lock
 from time import monotonic
 
 from .cycle import PdiCycle, CycleAbort
+from .baxy_cutoff import run_cutoff
 from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
@@ -80,7 +81,7 @@ class Receiver:
         self.status_time = -1
         self.last_part = -1
 
-    def feed(self, batch, now, *, stopping=False, paused=False):
+    def feed(self, batch, now, *, stopping=False, paused=False, cutoff=False, holding=False):
         p = self.p
         if batch["dropped_malformed"] or len(batch["frames"]) >= 256:
             raise CycleAbort("CAN receive data lost or backlogged")
@@ -102,7 +103,8 @@ class Receiver:
                 v, a = [int.from_bytes(d[i:i+2], "big") / p.scale for i in (p.volt, p.amp)]
                 self.idle = bool(flags & p.off) and a == 0
                 self.was_running = not bool(flags & p.off)
-                if not (stopping or paused) and self.info["verified"] and not self.was_running:
+                if (not (stopping or paused or (cutoff and self.idle))
+                        and self.info["verified"] and not self.was_running):
                     raise CycleAbort("Unexpected stopped status")
                 self.status_time = now
                 self.info.update(dc_v=v, dc_a=a, flags=flags)
@@ -145,7 +147,7 @@ class Receiver:
                     raise CycleAbort("OEM serial mismatch")
                 self.matches += 1
             self.seen[kind] = now
-        if stopping or paused:
+        if stopping or paused or holding:
             return
         deadlines = ((1,.9),(2,.9),(3,1.4))
         if self.r.adapter == "waveshare" or self.p.soc_id is not None:
@@ -166,6 +168,9 @@ class Session(Thread):
         self.connected, self.identify = Event(), Event()
         self.approved, self.at_recipe = Event(), Event()
         self.check_soc, self.soc_done = Event(), Event()
+        self.cutoff_armed, self.cutoff_hold = Event(), Event()
+        self.tx_lock = Lock()
+        self.recover, self.recovered = Event(), Event()
         self.unloaded, self.paused = Event(), Event()
         self.restart, self.restarted = Event(), Event()
         self.last_tx = self.last_rx = 0
@@ -216,11 +221,27 @@ class Session(Thread):
             restarting = False
             while not self.done.is_set() and not self.cancel.is_set():
                 if self.attempted:
-                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set())
+                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set(),
+                            cutoff=self.cutoff_armed.is_set(), holding=self.cutoff_hold.is_set())
+                    if self.cutoff_armed.is_set() and rx.idle:
+                        self.cutoff_hold.set()
                     self.last_rx = max(rx.seen.values(), default=0)
                 now = monotonic()
                 if now - self.beat > 4:
                     raise CycleAbort("Station watchdog timeout")
+                if self.cutoff_hold.is_set():
+                    # Keep receiving and enforcing faults, but never repeatedly restart a cut-off charger.
+                    if not self.recover.is_set():
+                        self.done.wait(.025)
+                        continue
+                    if now-self.last_rx < 1.5 and not rx.idle:
+                        raise CycleAbort("Active CAN status after cutoff")
+                    self.approved.clear()
+                    self.ready.clear()
+                    self.cutoff_armed.clear()
+                    self.cutoff_hold.clear()
+                    rx.reset_identity()
+                    begin = due = now
                 if self.paused.is_set():
                     if not self.restart.is_set():
                         self.done.wait(.025)
@@ -248,12 +269,17 @@ class Session(Thread):
                         elif active and rx.status_time > unload_start and now-unload_start >= 1:
                             self.paused.set()
                             continue
-                    self.attempted = True
-                    rx.limit = r.maximum if full else amps
-                    bus.station_request(p.code, r.request_v, amps, False)
-                    self.last_tx = monotonic()
+                    with self.tx_lock:
+                        if self.cutoff_hold.is_set() or self.done.is_set() or self.cancel.is_set():
+                            continue
+                        self.attempted = True
+                        rx.limit = r.maximum if full else amps
+                        bus.station_request(p.code, r.request_v, amps, False)
+                        self.last_tx = monotonic()
                     if active:
                         (self.restarted if restarting else self.ready).set()
+                        if self.recover.is_set():
+                            self.recovered.set()
                     if full:
                         self.at_recipe.set()
                     if self.check_soc.is_set() and not self.soc_done.is_set():
@@ -402,7 +428,9 @@ class StationCycle(PdiCycle):
                 self.check(self.explicit_prompt and self.on_prompt(
                     "station_current", f"Confirm the independent stop and bench ratings for {r.current:g} A "
                     f"at {r.cv1:g} V then {r.cv2:g} V. Limits {r.trip_v:g} V, {r.maximum:g} A, {r.max_w:g} W. "
-                    f"Watch for {r.soc1}% then {r.soc2}% SOC. The load stays OFF during the timeout and restart."),
+                    f"Watch for {r.soc1}% then {r.soc2}% SOC. Taper from {r.start:g} A in 0.1 A steps "
+                    f"every {r.hold:g} s. After verified cutoff and again after timeout the charger will "
+                    "restart at up to 5 A with load OFF."),
                     "Test was not authorized")
             super()._sequence()
         finally:
@@ -429,11 +457,9 @@ class StationCycle(PdiCycle):
         w, r = self.worker, self.r
         if w.rx.p.soc_id is None:
             return
-        self.load.set_input(False)
+        run_cutoff(self)
+        self.guard()
         self.until = self.clock() + 8
-        # Allow CV recovery after load removal, with input and limits checked throughout.
-        while abs(self._idle_sample("Load OFF", self.second_v) - r.request_v) > r.voltage_tolerance:
-            self.stop.wait(.1)
         w.unloaded.set()
         while not w.paused.wait(.05):
             self._idle_sample("Before CAN pause", self.second_v, require_voltage=True)
