@@ -1,0 +1,52 @@
+name: Release 1.2.16
+# Builds 1.2.16 from this commit on top of the published 1.2.15 installer (its SHA-256 is pinned in
+# tools/package_station.py) and publishes it straight as Latest. Untested on a bench station.
+on:
+  push:
+    branches: [build/release-1.2.16]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the starting state
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.15
+      - name: Fetch exact base installer (1.2.15)
+        run: gh release download v1.2.15 --pattern Leanwatts-Testbench-Gen2-Setup-1.2.15.exe --output base.exe
+      - name: Build and verify packages
+        run: python tools/package_station.py base.exe candidate
+      - name: Check the build is what we mean to publish
+        run: |
+          set -euo pipefail
+          test "$(python -c "import json;print(json.load(open('candidate/update-manifest.json'))['version'])")" = "1.2.16"
+          grep -a -q "test_reports_page.py" candidate/Leanwatts-Testbench-Gen2-Setup-1.2.16.exe
+          ls -l candidate
+      - name: Publish v1.2.16 as Latest
+        run: |
+          set -euo pipefail
+          gh release create v1.2.16 --target "$GITHUB_SHA" --latest \
+            --title "1.2.16 | Test reports tab" \
+            --notes "New Test reports tab: pick a work order to see every serial's result, open one serial's report, and download the work order or serial report as PDF or CSV (needs the Dashboard connection). Serial windows have their own Stop button while a test runs. If Ops is busy, a result stays queued and is sent again. Not yet checked on a bench station. Stations on 1.2.15: Check for updates, or run the small update EXE." \
+            candidate/*.exe candidate/*.exe.sha256 candidate/*-local.zip candidate/*-local.zip.sha256 candidate/update-manifest.json candidate/build-summary.json
+      - name: Verify what a station would see
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v1.2.16
+          curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update-manifest.json" -o published.json
+          cmp published.json candidate/update-manifest.json
