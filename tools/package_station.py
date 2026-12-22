@@ -1,4 +1,4 @@
-"""Reconstruct the base package from the pinned published 1.2.17 installer without executing it."""
+"""Reconstruct the base package from the pinned published 1.2.15 installer without executing it."""
 import hashlib
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 
 from build_gen2_delta import read_release
 
-BASE_HASH = "4d55210b8fc090ab6d6ed72687237671c6c4025788f6c35ea955b76f34822b45"
+BASE_HASH = "ab4d60accc711c091699ba8aadc01cd33feb51c794b0a002a6fa88ebcc831430"
 
 
 def recover(setup, archive):
@@ -24,7 +24,7 @@ def recover(setup, archive):
             start = pos - size - offset
             if start >= 0 and data.startswith(b"PK\x03\x04", start):
                 archive.write_bytes(data[start:pos+22+comment])
-                if read_release(archive)[3] != "1.2.17":
+                if read_release(archive)[3] != "1.2.15":
                     raise ValueError("Wrong release identity")
                 return
         pos = data.rfind(b"PK\x05\x06", 0, pos)
@@ -52,8 +52,8 @@ def main():
     if any(p["version"] != manifest["version"] for p in packages):
         raise ValueError("Installer version mismatch")
     manifest.update(packages=packages, notes=(
-        "BAXY 16S now checks automatic cutoff before CAN timeout. Review and save step 5 before testing. "
-        "The physical integrated cycle still requires supervised validation."))
+        "BAXY 16S PDI with CAN, Maynuo and EIC. A private station profile and approved driver are required. "
+        "Supervised integrated bench validation pending. Includes the Test reports tab and serial window Stop button."))
     (dest / "update-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 

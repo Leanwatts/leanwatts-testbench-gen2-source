@@ -183,7 +183,6 @@ class Test16S(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.b = b = Bench(tmp=tmp.name, ocv_v=58.53, i_cv53=10.01, i_cv55=10.02)
         b.svc.close()
-        b.load_kw.update(cutoff_v=58.4, collapse_a=.9)
         code = CODE + "-105"
         with patch.object(station, "PIN_16S", hashlib.sha256(code.encode()).hexdigest()):
             self.profile = station.Profile(code)
@@ -215,7 +214,6 @@ class Test16S(unittest.TestCase):
         if not stop and self.last_tx and now-self.last_tx > 1:
             self.assertFalse(load.charger_on or load.input_on)
             self.restarts.append((now-self.last_tx, amps))
-            load.dead = False
         self.last_tx = now
         load.charger_on = not stop
         self.bus.commands.append(stop)
@@ -223,7 +221,7 @@ class Test16S(unittest.TestCase):
 
     def receive(self):
         if not self.last_tx or self.bus.commands[-1] or station.monotonic()-self.last_tx > .6:
-            if self.last_tx and (self.allow_timeout or self.b.loads[-1].dead):
+            if self.last_tx and self.allow_timeout:
                 self.b.loads[-1].charger_on = False
             return dict(dropped_malformed=0, frames=[])
         batch = Bus.receive(self.bus)
@@ -265,14 +263,9 @@ class Test16S(unittest.TestCase):
         self.assertEqual(self.bus.requests[0], (5, False))
         self.assertIn((10, False), self.bus.requests)
         self.assertEqual(set(self.display), {25, 75})
-        self.assertEqual(len(self.restarts), 2)
-        self.assertGreaterEqual(self.restarts[-1][0], 5)
-        self.assertEqual([amp for _, amp in self.restarts], [5, 5])
-        self.assertEqual(result.details["cutoff_set_a"], .9)
-        self.assertEqual(result.measurements["cutoff_v"], 58.4)
-        self.assertTrue(result.details["can"]["auto_cutoff"])
-        self.assertEqual([c for c in self.b.loads[-1].commands if c.startswith("cc ")],
-                         ["cc 1.1", "cc 1.0", "cc 0.9"])
+        self.assertEqual(len(self.restarts), 1)
+        self.assertGreaterEqual(self.restarts[0][0], 5)
+        self.assertEqual(self.restarts[0][1], 5)
         self.assertEqual(self.bus.commands[-4:], [True]*4)
         self.assertTrue(result.details["can"]["output_low"])
         self.assertAlmostEqual(result.measurements["efficiency_pct"], 95, places=1)
@@ -289,44 +282,8 @@ class Test16S(unittest.TestCase):
         result = self.attempt()
         self.assertIn("Restart inhibited", str(result.reasons))
         self.assertNotEqual(result.result, "PASS")
-        self.assertEqual(len(self.restarts), 1)  # cutoff recovery only
-        self.assertTrue(self.bus.commands[-1])
-
-    def test_no_cutoff_never_commands_zero_or_restarts(self):
-        self.b.load_kw["collapse_a"] = None
-        result = self.attempt()
-        self.assertNotEqual(result.result, "PASS")
-        self.assertIn("No automatic cutoff", str(result.reasons))
-        commands = self.b.loads[-1].commands
-        self.assertIn("cc 0.1", commands)
-        self.assertNotIn("cc 0.0", commands)
         self.assertFalse(self.restarts)
-        self.assertTrue(self.bus.commands[-1] and result.shutdown_verified)
-
-    def test_premature_loss_inhibits_restart(self):
-        self.b.load_kw["collapse_a"] = 1.0
-        result = self.attempt()
-        self.assertIn("Premature output loss", str(result.reasons))
-        self.assertFalse(self.restarts)
-        self.assertNotEqual(result.result, "PASS")
         self.assertTrue(self.bus.commands[-1])
-
-    def test_cutoff_settings_and_migration(self):
-        import json
-        svc = self.b.svc
-        r = svc.recipe()
-        self.assertEqual((r.start, r.hold), (1.2, 5))
-        self.assertEqual(r.taper_steps(), [n / 10 for n in range(12, 0, -1)])
-        for edit in ({"hold": 0}, {"start": 1}, {"start": 1.6}, {"current": 1, "minimum": .5}):
-            with self.assertRaises(ValueError):
-                svc.save_recipe(edit)
-        old = r.to_dict()
-        del old["start"], old["hold"]
-        svc.store.db.execute("UPDATE meta SET value=? WHERE key='baxy'", (json.dumps(old),))
-        with self.assertRaisesRegex(ValueError, "step 5"):
-            svc.validate_run()
-        self.assertEqual(svc.save_recipe({}).cv1, r.cv1)
-        svc.validate_run()
 
     def test_trip_and_limits(self):
         r = self.b.svc.recipe()
