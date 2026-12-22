@@ -195,10 +195,6 @@ class PdiCycle:
         step = f"CV {v:g} V" if cv else f"CC {v:g} A"
         self.guard()
         m = self.measure(step, emit=False)  # emitted (and stored) only after the analyzer read, so a slow disk can't skew the pair
-        self.pair_eic(m)
-        return self.evaluate_load(m, step, cv, v)
-
-    def pair_eic(self, m):
         a = self.eic_read()
         skew = abs(a.t - m["t"])
         from .summary import power_factor
@@ -212,8 +208,6 @@ class PdiCycle:
         m["note"] = "" if valid else "AC power data not consistent"
         self.check(skew < SKEW_LIMIT and 180 <= a.ac_v <= 265 and 45 <= a.hz <= 55,
                    "Check AC voltage, frequency or sample timing")
-
-    def evaluate_load(self, m, step, cv, v):
         f = m["flags"]
         # A CV step can show UNREG for a long time while the charger ramps its current up. That is not a fault:
         # keep sampling (UNREG samples are never counted as stable) and give up only after UNREG_PATIENCE_S.
