@@ -48,9 +48,14 @@ def validate_frame(frame):
 
 
 class MonitorClient:
-    def __init__(self, executable=None, sdk_dir=None, timeout=5.0):
+    def __init__(self, executable=None, sdk_dir=None, timeout=5.0, *, adapter="zlg"):
         default = Path(__file__).resolve().parent.parent / "vendor_can"
         self.executable = Path(executable) if executable is not None else default / "CanReceiveBridge.exe"
+        if adapter not in ("zlg", "waveshare"):
+            raise ValueError("Unsupported CAN adapter.")
+        self.adapter = adapter
+        if adapter == "waveshare":
+            default = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Leanwatts" / "ControlCAN"
         self.sdk_dir = Path(sdk_dir) if sdk_dir is not None else default
         if type(timeout) not in (int, float) or not 0.1 <= timeout <= 30:
             raise ValueError("Timeout must be between 0.1 and 30 seconds.")
@@ -85,8 +90,9 @@ class MonitorClient:
             raise MonitorError("The supplied USB-CAN SDK requires Windows.")
         if not self.executable.is_file():
             raise MonitorError("The x86 CAN bridge is missing. Extract the complete live-CAN package.")
-        if not (self.sdk_dir / "zlgcan.dll").is_file():
-            raise MonitorError("The supplied CAN SDK is missing from vendor_can.")
+        dll = "ControlCAN.dll" if self.adapter == "waveshare" else "zlgcan.dll"
+        if not (self.sdk_dir / dll).is_file():
+            raise MonitorError(f"Missing x86 {dll} in {self.sdk_dir}")
         self._nonce = uuid.uuid4().hex
         self._seq = 0
         self._responses = queue.Queue(maxsize=4)
@@ -165,7 +171,11 @@ class MonitorClient:
             if self._process is not None:
                 raise MonitorError("Device is already open; close it before reopening.")
             self._spawn()
-            return self._request("open", index=index, channel=channel)
+            result = self._request("open", index=index, channel=channel, adapter=self.adapter)
+            if self.adapter == "waveshare" and result.get("device_type") != 4:
+                self._abort()
+                raise MonitorError("Bridge did not confirm the Waveshare adapter.")
+            return result
 
     def start(self, bitrate=250000, listen_only=True):
         with self._lock:
@@ -206,6 +216,14 @@ class MonitorClient:
                                    ma=round(amps * 1000), stop=stop)
             if result.get("accepted") != 1:
                 raise MonitorError("Station transmission failed.")
+
+    def station_soc(self, profile, percent):
+        with self._lock:
+            if self.state != "active" or self.listen_only or type(percent) is not int or not 0 <= percent <= 100:
+                raise MonitorError("Invalid SOC or inactive station channel.")
+            result = self._request("station_request", profile=profile, soc=percent)
+            if result.get("accepted") != 1:
+                raise MonitorError("Station SOC transmission failed.")
 
     def send(self, frame):
         validated = validate_frame(frame)

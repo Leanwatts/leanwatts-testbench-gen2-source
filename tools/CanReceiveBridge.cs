@@ -62,6 +62,53 @@ internal static class CanReceiveBridge
     static uint channelIndex;
     static string sdkDirectory;
 
+    // ControlCAN uses device indexes, not handles. Keep its ABI separate from ZCAN.
+    [StructLayout(LayoutKind.Sequential)]
+    struct VciConfig {
+        public uint Code, Mask, Reserved;
+        public byte Filter, Timing0, Timing1, Mode;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct VciFrame {
+        public uint Id, Ticks;
+        public byte Timed, SendType, Remote, Extended, Length;
+        public byte A,B,C,D,E,F,G,H,R1,R2,R3;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint VciOp(uint type, uint index, uint channel);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint VciClose(uint type, uint index);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint VciInit(uint type, uint index, uint channel, ref VciConfig config);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint VciRx(uint type, uint index, uint channel, [Out] VciFrame[] frames, uint capacity, int wait);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint VciTx(uint type, uint index, uint channel, ref VciFrame frame, uint count);
+    static bool waveshare;
+    static uint deviceIndex;
+    static VciOp vOpen, vReset, vClear, vStart;
+    static VciClose vClose;
+    static VciInit vInit;
+    static VciRx vReceive;
+    static VciTx vTransmit;
+    static bool vOpened, vInitialized;
+
+    static Dictionary<string,object> VciReceive() {
+        var buffer = new VciFrame[Capacity];
+        uint count = vReceive(4,deviceIndex,channelIndex,buffer,Capacity,0);
+        if(count>Capacity) throw new InvalidOperationException("ControlCAN receive failure.");
+        var frames = new List<object>();
+        int malformed = 0;
+        for(int i=0;i<count;i++) {
+            VciFrame f=buffer[i];
+            if(f.Length>8 || f.Remote>1 || f.Extended>1 || f.Id>(f.Extended==1?0x1fffffffu:0x7ffu)) {
+                malformed++; continue;
+            }
+            int[] data={f.A,f.B,f.C,f.D,f.E,f.F,f.G,f.H};
+            Array.Resize(ref data,f.Length);
+            frames.Add(new { id=f.Id, extended=f.Extended==1, remote=f.Remote==1, error=false,
+                dlc=f.Length, data=data, timestamp_us=f.Timed==1 ? (ulong)f.Ticks*100 : 0UL });
+        }
+        var result=Result();
+        result["frames"]=frames;
+        result["dropped_malformed"]=malformed;
+        return result;
+    }
     static T Bind<T>(string name) where T : class {
         IntPtr symbol = GetProcAddress(library, name);
         if (symbol == IntPtr.Zero) throw new InvalidOperationException("SDK export is missing: " + name);
@@ -70,14 +117,32 @@ internal static class CanReceiveBridge
     static void LoadSdk() {
         if (library != IntPtr.Zero) return;
         if (IntPtr.Size != 4) throw new InvalidOperationException("The vendor SDK requires the x86 bridge.");
-        string dll = Path.Combine(sdkDirectory, "zlgcan.dll");
-        if (!File.Exists(dll)) throw new FileNotFoundException("zlgcan.dll is missing from the selected SDK folder.");
-        if (!File.Exists(Path.Combine(sdkDirectory, "kerneldlls", "USBCAN.dll")))
+        string dll = Path.Combine(sdkDirectory, waveshare ? "ControlCAN.dll" : "zlgcan.dll");
+        if (!File.Exists(dll)) throw new FileNotFoundException("Selected x86 CAN DLL is missing.");
+        if (waveshare) {
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+            using(var stream=File.OpenRead(dll)) {
+                if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant()
+                   !="7c267a7fe105b880a50c710af141a5fb769638aea6ac952b42e525462e1df023")throw new InvalidOperationException("Unexpected station driver version.");
+            }
+        }
+        if (!waveshare && !File.Exists(Path.Combine(sdkDirectory, "kerneldlls", "USBCAN.dll")))
             throw new FileNotFoundException("The SDK kerneldlls/USBCAN.dll dependency is missing.");
         Directory.SetCurrentDirectory(sdkDirectory);
         if (!SetDllDirectory(sdkDirectory)) throw new InvalidOperationException("Cannot set SDK dependency directory.");
         library = LoadLibraryEx(dll, IntPtr.Zero, 8); // LOAD_WITH_ALTERED_SEARCH_PATH, absolute local SDK path.
         if (library == IntPtr.Zero) throw new InvalidOperationException("Cannot load the x86 SDK (Windows error " + Marshal.GetLastWin32Error() + "). Check the supplied DLLs and VC++ runtimes.");
+        if(waveshare) {
+            vOpen=Bind<VciOp>("VCI_OpenDevice");
+            vClose=Bind<VciClose>("VCI_CloseDevice");
+            vInit=Bind<VciInit>("VCI_InitCAN");
+            vClear=Bind<VciOp>("VCI_ClearBuffer");
+            vStart=Bind<VciOp>("VCI_StartCAN");
+            vReset=Bind<VciOp>("VCI_ResetCAN");
+            vReceive=Bind<VciRx>("VCI_Receive");
+            vTransmit=Bind<VciTx>("VCI_Transmit");
+            return;
+        }
         openDevice=Bind<OpenDevice>("ZCAN_OpenDevice"); closeDevice=Bind<DeviceOp>("ZCAN_CloseDevice");
         initCan=Bind<InitCan>("ZCAN_InitCAN"); startCan=Bind<DeviceOp>("ZCAN_StartCAN");
         resetCan=Bind<DeviceOp>("ZCAN_ResetCAN"); receiveCan=Bind<ReceiveCan>("ZCAN_Receive");
@@ -85,6 +150,21 @@ internal static class CanReceiveBridge
         getProperty=Bind<GetProperty>("GetIProperty");
     }
     static void CloseHandles() {
+        if(waveshare) {
+            started=false;
+            listenOnly=true;
+            try {
+                if(vInitialized && vReset(4,deviceIndex,channelIndex)!=1)
+                    throw new InvalidOperationException("CAN1 reset failed.");
+            } finally {
+                vInitialized=false;
+                bool wasOpen=vOpened;
+                vOpened=false;
+                if(wasOpen && vClose(4,deviceIndex)!=1)
+                    throw new InvalidOperationException("ControlCAN close failed.");
+            }
+            return;
+        }
         IntPtr oldChannel=channel, oldDevice=device;
         channel=IntPtr.Zero; device=IntPtr.Zero; started=false; listenOnly=true;propertySetter=null;
         uint resetStatus=1,closeStatus=1;
@@ -103,7 +183,7 @@ internal static class CanReceiveBridge
     static bool Boolean(Dictionary<string,object> args, string name) {
         object value=Value(args,name); if(!(value is bool)) throw new ArgumentException(name + " must be boolean."); return (bool)value;
     }
-    static string State { get { return started ? (listenOnly ? "listening" : "active") : (device!=IntPtr.Zero ? "open" : "closed"); } }
+    static string State { get { return started ? (listenOnly ? "listening" : "active") : (vOpened || device!=IntPtr.Zero ? "open" : "closed"); } }
     static Dictionary<string,object> Result() { return new Dictionary<string,object>{{"state",State},{"listen_only",listenOnly}}; }
     static byte[] ValidateFrame(Dictionary<string,object> frame) {
         if(Integer(frame,"id",0,0x1fffffff)!=0x1806e550 || !Boolean(frame,"extended") || Boolean(frame,"remote"))
@@ -130,26 +210,54 @@ internal static class CanReceiveBridge
     }
     static object Execute(string action, Dictionary<string,object> args) {
         if(action=="open") {
-            if(device!=IntPtr.Zero) throw new InvalidOperationException("Device is already open.");
+            if(vOpened || device!=IntPtr.Zero) throw new InvalidOperationException("Device is already open.");
+            string adapter=args.ContainsKey("adapter") ? args["adapter"] as string : "zlg";
+            if(adapter!="zlg" && adapter!="waveshare") throw new ArgumentException("Unsupported CAN adapter.");
+            if(library!=IntPtr.Zero && waveshare!=(adapter=="waveshare")) throw new InvalidOperationException("Restart bridge before changing adapter.");
+            waveshare=adapter=="waveshare";
             uint index=(uint)Integer(args,"index",0,31);
             channelIndex=(uint)Integer(args,"channel",0,0); // supplied USBCAN-I has one channel
-            LoadSdk(); device=openDevice(3,index,0);
+            LoadSdk();
+            if(waveshare) {
+                deviceIndex=index;
+                if(vOpen(4,index,0)!=1) throw new InvalidOperationException("Cannot open USB-CAN-B. Check driver and close competing CAN apps.");
+                vOpened=true;
+                var opened=Result();
+                opened["device_type"]=4; opened["index"]=index; opened["channel"]=channelIndex;
+                return opened;
+            }
+            device=openDevice(3,index,0);
             if(device==IntPtr.Zero || device==new IntPtr(-1)) {device=IntPtr.Zero;throw new InvalidOperationException("SDK could not open USBCAN1. Check the driver and close the Chinese application before connecting.");}
             var result=Result();result["device_type"]=3;result["index"]=index;result["channel"]=channelIndex;return result;
         }
         if(action=="close") { CloseHandles();return Result(); }
-        if(device==IntPtr.Zero) throw new InvalidOperationException("Open the device first.");
+        if(!vOpened && device==IntPtr.Zero) throw new InvalidOperationException("Open the device first.");
         if(action=="reset") {
+            if(waveshare && vInitialized) {
+                if(vReset(4,deviceIndex,channelIndex)!=1) throw new InvalidOperationException("CAN1 reset failed.");
+                vInitialized=false; started=false; listenOnly=true;
+            }
             if(channel!=IntPtr.Zero) { uint status=resetCan(channel);channel=IntPtr.Zero;started=false;listenOnly=true;if(status!=1)throw new InvalidOperationException("SDK reset failed; connection state is uncertain."); }
             return Result();
         }
         if(action=="start") {
-            if(channel!=IntPtr.Zero) throw new InvalidOperationException("Reset CAN before starting again.");
+            if(vInitialized || channel!=IntPtr.Zero) throw new InvalidOperationException("Reset CAN before starting again.");
             int rate=(int)Integer(args,"bitrate",5000,1000000);
             int[] rates={1000000,800000,500000,250000,125000,100000,50000,20000,10000,5000};
             byte[] t0={0,0,0,1,3,4,9,24,49,191},t1={20,22,28,28,28,28,28,28,28,255};
             int timing=Array.IndexOf(rates,rate);if(timing<0)throw new ArgumentException("Unsupported CAN bitrate.");
             listenOnly=Boolean(args,"listen_only");
+            if(waveshare) {
+                if(rate!=500000) throw new ArgumentException("USB-CAN-B station requires 500 kbps.");
+                var cfg=new VciConfig {Mask=uint.MaxValue, Filter=1, Timing0=t0[timing],
+                                       Timing1=t1[timing], Mode=(byte)(listenOnly?1:0)};
+                if(vInit(4,deviceIndex,channelIndex,ref cfg)!=1) throw new InvalidOperationException("CAN1 init failed.");
+                vInitialized=true;
+                if(vClear(4,deviceIndex,channelIndex)!=1 || vStart(4,deviceIndex,channelIndex)!=1)
+                    throw new InvalidOperationException("CAN1 start failed.");
+                started=true;
+                var active=Result(); active["bitrate"]=rate; return active;
+            }
             // Original buttonConnect_Click IL009D..010A performs this step
             // unconditionally; classic timing bytes alone are not equivalent.
             if(propertySetter==null) {
@@ -178,8 +286,9 @@ internal static class CanReceiveBridge
             if(startCan(channel)!=1)throw new InvalidOperationException("SDK CAN start failed.");
             started=true;var result=Result();result["bitrate"]=rate;return result;
         }
-        if(!started || channel==IntPtr.Zero) throw new InvalidOperationException("Start CAN first.");
+        if(!started || (!vInitialized && channel==IntPtr.Zero)) throw new InvalidOperationException("Start CAN first.");
         if(action=="receive") {
+            if(waveshare) return VciReceive();
             IntPtr memory=Marshal.AllocHGlobal(24*Capacity);
             var frames=new List<object>(); int malformed=0;
             try {
@@ -199,25 +308,42 @@ internal static class CanReceiveBridge
             string profile=Value(args,"profile") as string;
             if(String.IsNullOrEmpty(profile) || profile.Length>512)throw new ArgumentException("Missing station profile.");
             using(var sha=System.Security.Cryptography.SHA256.Create()) {
-                if(BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(profile))).Replace("-","").ToLowerInvariant()
-                   !="448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c")throw new ArgumentException("Unknown station profile.");
+                string pin=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(profile))).Replace("-","").ToLowerInvariant();
+                if(pin!="448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c" &&
+                   pin!="7e27b1fc661aaf87a4e66918317042a4ec732af777afa0839d4fa44e2d444f81")throw new ArgumentException("Unknown station profile.");
             }
             string[] p=profile.Split('-');
-            long mv=Integer(args,"mv",1,59000), ma=Integer(args,"ma",1,55000);
-            int scale=int.Parse(p[23]);
             byte[] payload=new byte[8];
-            foreach(int field in new int[]{7,8}) {
-                int offset=int.Parse(p[field]);
-                long raw=(field==7?mv:ma)*scale;
-                if(raw%1000!=0)throw new ArgumentException("Invalid station resolution.");
-                raw/=1000;
-                payload[offset]=(byte)(raw>>8);payload[offset+1]=(byte)(raw&255);
+            bool soc=args.ContainsKey("soc");
+            uint id=Convert.ToUInt32(p[1],16);
+            if(soc) {
+                if(p.Length!=25)throw new ArgumentException("SOC requires a 16S profile.");
+                id=Convert.ToUInt32(p[24],16);
+                payload[0]=(byte)Integer(args,"soc",0,100);
+            } else {
+                long mv=Integer(args,"mv",1,p.Length==25?58400:59000), ma=Integer(args,"ma",1,55000);
+                int scale=int.Parse(p[23]);
+                foreach(int field in new int[]{7,8}) {
+                    int offset=int.Parse(p[field]);
+                    long raw=(field==7?mv:ma)*scale;
+                    if(raw%1000!=0)throw new ArgumentException("Invalid station resolution.");
+                    raw/=1000;
+                    payload[offset]=(byte)(raw>>8);payload[offset+1]=(byte)(raw&255);
+                }
+                payload[int.Parse(p[9])]=byte.Parse(p[Boolean(args,"stop")?11:10]);
             }
-            payload[int.Parse(p[9])]=byte.Parse(p[Boolean(args,"stop")?11:10]);
+            if(waveshare) {
+                var command=new VciFrame { Id=id, Extended=(byte)(soc?0:1), Length=8,
+                    A=payload[0],B=payload[1],C=payload[2],D=payload[3],
+                    E=payload[4],F=payload[5],G=payload[6],H=payload[7] };
+                if(vTransmit(4,deviceIndex,channelIndex,ref command,1)!=1)
+                    throw new InvalidOperationException("ControlCAN station transmission failed.");
+                var accepted=Result(); accepted["accepted"]=1; return accepted;
+            }
             IntPtr ptr=Marshal.AllocHGlobal(20);
             try {
                 Marshal.Copy(new byte[20],0,ptr,20);
-                Marshal.WriteInt32(ptr,unchecked((int)(Convert.ToUInt32(p[1],16)|0x80000000u)));
+                Marshal.WriteInt32(ptr,unchecked((int)(soc?id:id|0x80000000u)));
                 Marshal.WriteByte(ptr,4,(byte)payload.Length);
                 Marshal.Copy(payload,0,IntPtr.Add(ptr,8),payload.Length);
                 if(transmitCan(channel,ptr,1)!=1)throw new InvalidOperationException("Station CAN transmission failed.");
@@ -225,6 +351,7 @@ internal static class CanReceiveBridge
             var reply=Result();reply["accepted"]=1;return reply;
         }
         if(action=="send") {
+            if(waveshare) throw new InvalidOperationException("Station commands only.");
             if(listenOnly)throw new InvalidOperationException("Transmit is unavailable in listen-only mode.");
             var frame=Value(args,"frame") as Dictionary<string,object>;
             if(frame==null)throw new ArgumentException("Missing frame object.");
@@ -242,7 +369,7 @@ internal static class CanReceiveBridge
         throw new ArgumentException("Unknown action.");
     }
     static void AssertLayout() {
-        if(Marshal.SizeOf(typeof(InitConfig))!=32 || Marshal.SizeOf(typeof(Frame))!=16 || Marshal.SizeOf(typeof(ReceiveFrame))!=24 || Marshal.SizeOf(typeof(TransmitFrame))!=20
+        if(Marshal.SizeOf(typeof(VciFrame))!=24 || Marshal.SizeOf(typeof(VciConfig))!=16 || Marshal.SizeOf(typeof(InitConfig))!=32 || Marshal.SizeOf(typeof(Frame))!=16 || Marshal.SizeOf(typeof(ReceiveFrame))!=24 || Marshal.SizeOf(typeof(TransmitFrame))!=20
            || Marshal.OffsetOf(typeof(InitConfig),"Mode").ToInt32()!=19 || Marshal.OffsetOf(typeof(ReceiveFrame),"Timestamp").ToInt32()!=16)
             throw new InvalidOperationException("CAN ABI layout mismatch.");
     }

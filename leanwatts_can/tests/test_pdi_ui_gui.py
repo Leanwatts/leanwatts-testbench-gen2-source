@@ -71,23 +71,28 @@ class PdiGuiTests(unittest.TestCase):
         svc = w.pdi_controller.service
         editor = RecipeDialog(svc)
         self.addCleanup(editor.deleteLater)
-        self.assertEqual(editor.tabs.tabText(editor.tabs.currentIndex()), "Limits")
-        self.assertIn("3,025 W", editor.power.text())
+        self.assertEqual([editor.tabs.tabText(n) for n in range(editor.tabs.count())],
+                         ["1  CAN + EIC", "2  OCV", "3  SOC", "4  Load + EIC", "5  Timeout + STOP"])
+        self.assertFalse(w.pdi_page.eic_port.isHidden())
+        self.assertEqual(editor.adapter.currentData(), "waveshare")
+        self.assertIn("540 W", editor.power.text())
+        with self.assertRaisesRegex(ValueError, "Review and save"):
+            svc.validate_run()
+        editor.spins["minimum"].setValue(11)
         editor._save()
         self.assertIsNone(editor.saved)
-        editor.spins["request_v"].setValue(57)
-        editor.spins["minimum"].setValue(54)
+        editor.spins["minimum"].setValue(9)
         editor._save()
-        self.assertEqual(editor.saved.minimum, 54)
+        self.assertEqual(editor.saved.minimum, 9)
         for index in (0, 1):
             w.tabs.setCurrentWidget(w.home_page)
             w.pdi_variant.setCurrentIndex(index)
             w.gen1_card.click()
             w.pdi_recipes.refresh()
-            self.assertEqual(w.pdi_recipes.categories.count(), 3 if index else 0)
+            self.assertEqual(w.pdi_recipes.categories.count(), 5 if index else 0)
             values = w.pdi_controller.service.recipe().to_dict()
             if index:
-                self.assertEqual(values["minimum"], 54)
+                self.assertEqual(values["minimum"], 9)
             else:
                 self.assertNotIn("minimum", values)
 

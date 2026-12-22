@@ -5,52 +5,105 @@ import json
 
 from . import exports
 from .. import maynuo
-from .station import Profile, StationCycle
+from ..can_monitor import MonitorClient
+from .station import Profile, StationCycle, verify_station_driver
 from .grading import Verdict
 from .load import MaynuoPdiLoad
 from .recipe import Recipe
-from .service import PdiService
+from .service import Callbacks, PdiService
 
-FIELDS = (
-    ("cv1", "First CV (V)", 53, 50, 55, 0.1),
-    ("cv2", "Second CV (V)", 55, 51, 55.5, 0.1),
-    ("current", "BMS current (A)", 55, 1, 55, 0.1),
-    ("request_v", "BMS voltage limit (V)", 0, 0, 59, 0.1),
-    ("minimum", "Minimum stable current (A)", 0, 0, 55, 0.1),
-    ("maximum", "Maximum current (A)", 55, 1, 55, 0.1),
-    ("firmware", "Firmware byte", 5, 0, 255, 1),
-    ("index", "CAN adapter index", 0, 0, 31, 1),
-    ("timeout", "OCV timeout (s)", 120, 30, 240, 1),
+EXPECTED_FIRMWARE = 0x42  # Confirmed BAXY 16S firmware byte.
+
+# Keep the editor, summary, snapshots and validation in execution order.
+STEPS = (
+    ("1  CAN + EIC", "Check the adapter, Maynuo and EIC. START at up to 5 A with the load OFF. "
+     "Verify all three CAN IDs, firmware and the scanned OEM serial.", (
+        ("index", "CAN adapter index", 0, 0, 31, 1),
+        ("firmware", "Expected firmware", EXPECTED_FIRMWARE, 0, 255, 1),
+        ("request_v", "START voltage / OCV target (V)", 58.4, 51, 58.4, 0.1),
+        ("trip_v", "Voltage trip (V)", 59, 52, 59, 0.1),
+    )),
+    ("2  OCV", "Keep the load OFF until the voltage stabilizes. The voltage tolerance also applies at both load points.", (
+        ("count", "Stable OCV readings", 5, 5, 10, 1),
+        ("band", "Maximum spread (V)", 0.05, 0.01, 0.2, 0.01),
+        ("timeout", "OCV timeout (s)", 120, 30, 240, 1),
+        ("voltage_tolerance", "Voltage tolerance (+/- V)", 1, 0.1, 2, 0.1),
+    )),
+    ("3  SOC", "Watch both percentages on the charger LCD. The station checks each CAN echo. "
+     "Confirm the display after shutdown.", (
+        ("soc1", "First display (%)", 25, 0, 100, 1),
+        ("soc2", "Second display (%)", 75, 0, 100, 1),
+    )),
+    ("4  Load + EIC", "Apply the confirmed current. Average five stable readings at each point with paired EIC power, PF "
+     "and efficiency. The 55 A rating applies through 54 V. Taper and automatic cutoff are disabled.", (
+        ("current", "Requested current (A)", 10, 1, 55, 0.1),
+        ("minimum", "Minimum stable current (A)", 8, 0.1, 55, 0.1),
+        ("maximum", "Maximum measured current (A)", 12, 1, 55, 0.1),
+        ("max_w", "Maximum DC power (W)", 710, 50, 3100, 1),
+        ("current_tolerance", "Current tolerance (+/- A)", 2, 0.1, 5, 0.1),
+        ("cv1", "First CV (V)", 52, 50, 55, 0.1),
+        ("cv2", "Second CV (V)", 54, 51, 55.5, 0.1),
+    )),
+    ("5  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
+     "Restart once at up to 5 A only after five readings at or below 0.1 V. "
+     "Repeat STOP and verify output, input OFF and local control.", (
+        ("pause_s", "CAN pause (s)", 15, 5, 30, 1),
+        ("decay_s", "Extra discharge time (s)", 5, 1, 12, 1),
+    )),
 )
+FIELDS = tuple(field for _, _, group in STEPS for field in group)
 
 
 @dataclass(frozen=True)
 class CanRecipe(Recipe):
-    cv1: float = 53
-    cv2: float = 55
-    current: float = 55
-    request_v: float = 0
-    minimum: float = 0
-    maximum: float = 55
-    firmware: int = 5
+    cv1: float = 52
+    cv2: float = 54
+    voltage_tolerance: float = 1
+    current_tolerance: float = 2
+    peak_min: float = 7.999999
+    current: float = 10
+    request_v: float = 58.4
+    minimum: float = 8
+    maximum: float = 12
+    trip_v: float = 59
+    max_w: int = 710
+    soc1: int = 25
+    soc2: int = 75
+    pause_s: int = 15
+    decay_s: int = 5
+    firmware: int = EXPECTED_FIRMWARE
     index: int = 0
+    adapter: str = "waveshare"
 
     def to_dict(self):
-        return {"recipe": "BAXY-CE-4855-R5", **{k: getattr(self, k) for k, *_ in FIELDS}}
+        return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, **{k: getattr(self, k) for k, *_ in FIELDS}}
 
     @classmethod
     def parse(cls, data):
-        values = {}
+        # Previously saved profiles without an adapter used ZLG and a fixed 3100 W ceiling.
+        legacy = data.get("recipe") == "BAXY-CE-4855-R5" and "max_w" not in data
+        if legacy:
+            if not {"request_v", "current", "minimum", "maximum", "cv1", "cv2"} <= data.keys():
+                raise ValueError("Review and save all test limits before using this older recipe.")
+            data = dict(data, max_w=3100)
+        adapter = data.get("adapter", "zlg" if legacy else "waveshare")
+        if adapter not in ("zlg", "waveshare"):
+            raise ValueError("Select a supported CAN adapter.")
+        values = {"adapter": adapter}
         for k, label, default, lo, hi, step in FIELDS:
             x = data.get(k, default)
             if type(x) not in (int, float) or not lo <= x <= hi or abs(round(x / step) - x / step) > 1e-6:
                 raise ValueError(f"Check {label}")
             values[k] = int(x) if step == 1 else x
         r = cls(**values, peak_min=values["minimum"] - 0.000001)
-        if not 50 <= r.cv1 < r.cv2 < r.request_v <= 59:
-            raise ValueError("Set the approved BMS voltage above both increasing CV points.")
+        if not 50 <= r.cv1 < r.cv2 < r.request_v < r.trip_v <= 59:
+            raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
         if not 0 < r.minimum <= r.current <= r.maximum <= 55:
             raise ValueError("Set the approved minimum and maximum around the requested current.")
+        if r.cv2 * r.current > r.max_w:
+            raise ValueError("The requested load exceeds the DC power limit.")
+        if r.soc1 == r.soc2:
+            raise ValueError("Use two different SOC values to check the display.")
         return r
 
 
@@ -65,11 +118,10 @@ class StationLoad(MaynuoPdiLoad):
 class CanInspection(PdiService):
     variant = "baxy"
     fields = FIELDS
-    sections = (("Test points", ("cv1", "cv2", "current", "timeout")),
-                ("Limits", ("request_v", "minimum", "maximum")),
-                ("CAN", ("firmware", "index")))
-    required_limits = ("request_v", "minimum")
-    description = "Local CAN profile required. Verify OEM and firmware, measure OCV and both CV points, then stop."
+    sections = tuple((title, tuple(f[0] for f in fields)) for title, _, fields in STEPS)
+    instructions = tuple(note for _, note, _ in STEPS)
+    required_limits = ()
+    description = "BAXY 16S   /   CAN and EIC   /   OCV   /   SOC   /   Two CV points   /   Timeout, restart and STOP"
 
     def __init__(self, data_dir, *, monitor_factory=None, load_factory=StationLoad.for_port, **kwargs):
         super().__init__(data_dir, load_factory=load_factory, **kwargs)
@@ -82,12 +134,33 @@ class CanInspection(PdiService):
                 return CanRecipe.parse(json.loads(row["value"]))
             except (ValueError, AttributeError, TypeError):
                 pass
-        return CanRecipe()
+        return CanRecipe.parse({})
 
     def validate_run(self):
+        row = self.store.db.execute("SELECT value FROM meta WHERE key='baxy'").fetchone()
+        if not row:
+            raise ValueError("Review and save the BAXY recipe limits before testing.")
         profile = Profile.read()
-        CanRecipe.parse(self.recipe().to_dict())
+        if profile.soc_id is None:
+            raise ValueError("Install the local 16S profile with SOC support in Recipes.")
+        try:
+            CanRecipe.parse(json.loads(row["value"]))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("Check and save the BAXY recipe before testing.") from exc
+        verify_station_driver()
         return profile
+
+    def check_instruments(self, load_port, eic_port):
+        profile, r = self.validate_run(), self.recipe()
+        bus = self.monitor_factory() if self.monitor_factory else MonitorClient(adapter=r.adapter)
+        try:
+            bus.open(index=r.index, channel=0)
+            bus.start(bitrate=profile.rate, listen_only=True)
+        finally:
+            bus.close()
+        check = super().check_instruments(load_port, eic_port)
+        check.messages.insert(0, f"CAN adapter OK ({r.adapter}, index {r.index}). Charger checked after START.")
+        return check
 
     def make_cycle(self, oem, load, eic, recipe, **kwargs):
         return StationCycle(load, eic, recipe, profile=self._profile, serial=oem,
@@ -99,13 +172,30 @@ class CanInspection(PdiService):
         det["cutoff_source"] = None
         meas["max_power_w"] = max((q["power"] for q in outcome.rows if q.get("on") and q.get("power") is not None), default=None)
         reasons = [outcome.why] if outcome.why else []
-        if not (outcome.off and outcome.local and info.get("stopped")):
+        if not (outcome.off and outcome.local and info.get("stopped") and info.get("output_low")):
             reasons.append("Check charger stop, load OFF and local control")
         if not info.get("verified"):
             reasons.append("CAN identity unverified")
+        if outcome.status == "complete":
+            if info.get("soc_echoes") != [recipe.soc1, recipe.soc2] or not info.get("lcd_confirmed"):
+                reasons.append("Check the SOC echo and LCD")
+            if not info.get("timeout_verified") or not info.get("restart_verified"):
+                reasons.append("CAN timeout or restart unverified")
+            for point in (1, 2):
+                samples = [q for q in outcome.rows if q.get("stable") and q.get("point") == point]
+                if len(samples) != 5 or any(q.get("eff") is None for q in samples):
+                    reasons.append(f"Point {point} requires five consistent EIC readings")
         if outcome.status != "complete" or reasons:
             return Verdict("SIMULATION" if simulation else "REVIEW", reasons)
+        if outcome.ocv is None or abs(outcome.ocv - recipe.request_v) > recipe.voltage_tolerance:
+            reasons.append("Open-circuit voltage outside tolerance")
         for n, k in enumerate(("i53", "i55"), 1):
+            target = (recipe.cv1, recipe.cv2)[n-1]
+            measured = (meas.get("v" + k[1:]) or {}).get("v")
+            if measured is None or abs(measured - target) > recipe.voltage_tolerance:
+                reasons.append(f"Point {n} voltage outside tolerance")
+            if target <= 54 and det.get(k) is not None and abs(det[k] - recipe.current) > recipe.current_tolerance:
+                reasons.append(f"Point {n} current outside tolerance")
             if det.get(k) is None or not recipe.minimum <= det[k] <= recipe.maximum:
                 reasons.append(f"Point {n} outside current limits")
         return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons)
@@ -116,6 +206,8 @@ class CanInspection(PdiService):
         return recipe
 
     def _run_locked(self, sess, sc, cb, stop):
+        if cb.on_prompt is Callbacks.on_prompt:
+            raise ValueError("An operator must confirm the charger and recipe current.")
         self._profile = self.validate_run()
         return super()._run_locked(sess, sc, cb, stop)
 
@@ -129,6 +221,10 @@ class CanInspection(PdiService):
                   "CAN stopped", "Charger temperature C", "Requested A", "BMS limit V", "Min A", "Max A", "OCV V"]
         for n in (1, 2):
             header.extend(f"Point {n} {field}" for field in ("Target V", "DC V", "DC A", "DC W", "AC V", "AC A", "AC W", "Hz", "PF", "Efficiency %"))
+        header.extend(["Adapter", "Voltage trip V", "Power limit W", "Voltage tolerance V", "Current tolerance A",
+                       "SOC 1 %", "SOC 2 %", "SOC echoes %", "LCD confirmed", "Pause setting s", "Pause measured s",
+                       "Last charger frame s", "Timeout V", "Timeout verified", "Restart V", "Restart verified",
+                       "STOP transmissions", "Final V", "Output low"])
         header.extend(["Peak A", "Peak W", "Load off", "Local control", "Reasons", "Warnings", "Attempt ID"])
         report = [header]
         for a in exports.latest_per_serial(rows):
@@ -145,6 +241,12 @@ class CanInspection(PdiService):
                 dc, ac = d.get("w" + suffix), d.get("ac_w" + suffix)
                 row.extend([r.get(f"cv{n}"), pt.get("v"), pt.get("a"), dc, pt.get("ac_v"), pt.get("ac_a"), ac,
                             d.get("hz" + suffix), pt.get("pf"), 100 * dc / abs(ac) if ac and dc is not None and pt.get("pf") else None])
+            row.extend([r.get("adapter"), r.get("trip_v"), r.get("max_w"), r.get("voltage_tolerance"),
+                        r.get("current_tolerance"), r.get("soc1"), r.get("soc2"),
+                        " / ".join(map(str, can.get("soc_echoes", []))), can.get("lcd_confirmed"), r.get("pause_s"),
+                        can.get("pause_elapsed_s"), can.get("last_frame_s"), can.get("timeout_v"), can.get("timeout_verified"),
+                        can.get("restart_v"), can.get("restart_verified"), can.get("stop_count"),
+                        can.get("final_v"), can.get("output_low")])
             report.append(row + [m.get("peak_a"), m.get("max_power_w"), d.get("off_verified"), d.get("local_verified"),
                                  " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"]])
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

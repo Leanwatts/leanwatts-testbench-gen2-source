@@ -42,6 +42,15 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.17
+- Select BAXY/CE 16S on Home. Review the numbered recipe steps and save the limits.
+  Connect Maynuo, EIC and CAN before starting. The station requires the private
+  16S profile and approved local driver, both supplied separately.
+- Initial settings are 10 A at 52 V and 54 V. Watch the SOC display and keep
+  the independent stop available through the timeout, restart and final STOP.
+  Supervised validation of the integrated EIC and charger sequence is pending.
+  Taper and automatic low-current cutoff testing remain disabled.
+
 WHAT IS NEW IN 1.2.16
 - New Test reports tab: pick a work order to see every serial's result, open one serial's report, and download the work order or serial report as PDF or CSV. It reads from Ops, so it needs the Dashboard connection.
 - Serial windows have their own Stop button while a test is running.
