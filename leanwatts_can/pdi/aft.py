@@ -49,12 +49,7 @@ def point_result(r, number, samples):
 
 @contextmanager
 def short_samples(phase, recipe, guard):
-    """The phase must enforce a separate hardware deadline even if this process exits.
-
-    The driver serializes start/release, rejects an expired start, and latches
-    release requests even if a write is in flight. Release is idempotent.
-    A release request is never treated as readback.
-    """
+    """One PC timer requests release. Only instrument readback establishes recovery."""
     source = iter(phase)
     errors = []
 
@@ -77,7 +72,7 @@ def short_samples(phase, recipe, guard):
             raise CycleAbort("Short requires five rated readings")
         maximum = recipe.short_s
         if not 0 < maximum <= 3 or phase.release_armed(maximum) is not True:
-            raise CycleAbort("Short release timer not armed")
+            raise CycleAbort("Short release not armed")
         deadline = monotonic() + maximum
         timer = Timer(maximum, release)
         timer.daemon = True
@@ -132,8 +127,10 @@ def protection_step(cycle, key):
         blocked = "Requires rated preset"
     elif r.max_voltage >= r.trip_v or r.cutoff_high >= r.trip_v:
         blocked = "Check voltage limits"
-    elif key == "short" and driver is not None and getattr(driver, "independent_release", False) is not True:
-        blocked = "Independent release unavailable"
+    elif (key == "short" and driver is not None
+          and getattr(driver, "direct_maynuo", False) is not True
+          and getattr(driver, "independent_release", False) is not True):
+        blocked = "Short release unavailable"
     elif driver is not None and driver.ready(key, r) is True:
         blocked = ""
     if blocked:
@@ -147,7 +144,7 @@ def protection_step(cycle, key):
     evidence[key] = {"status": "REVIEW"}
     rows = []
     try:
-        # The controller owns stimulus, independent release, and return to the original operating state.
+        # The station driver owns the stimulus and return to the original operating state.
         # All samples must be fresh instrument readbacks from this active step.
         with driver.phase(key, r, cycle.stop) as phase:
             stream = short_samples(phase, r, cycle.guard) if key == "short" else nullcontext(phase)

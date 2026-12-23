@@ -51,7 +51,7 @@ STEPS = (
         ("point1_s", "Point 1 timeout (s)", 120, 10, 120, 1),
     )),
     ("5  Short + limit", "At rated load, verify short shutdown and recovery, then 60 A request with output ON at 55 A. "
-     "Requires a qualified station driver. A blocked test leaves AFT incomplete.", (
+     "Maynuo returns to CV on a PC command. The 60 A check requires a compatible bridge.", (
         ("short_s", "Maximum short duration (s)", 3, 0.1, 3, 0.1),
         ("recovery_s", "Maximum recovery time (s)", 6, 0.1, 30, 0.1),
         ("zero_a", "Zero threshold for short and cutoff (A)", 0.05, 0.01, 0.5, 0.01),

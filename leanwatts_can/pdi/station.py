@@ -464,9 +464,14 @@ class StationCycle(PdiCycle):
                 self.guard()
             if w.rx.p.soc_id is not None:
                 r = self.r
+                short_notice = ""
+                if (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
+                    short_notice = (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
+                                    "Return to CV depends on PC communication. ")
                 self.check(self.explicit_prompt and self.on_prompt(
                     "station_current", f"Confirm the independent stop and bench ratings for {r.setpoints}. "
                     f"Limits {r.trip_v:g} V, {r.maximum:g} A, {r.max_w:g} W. "
+                    f"{short_notice}"
                     f"Watch for {r.soc1}% then {r.soc2}% SOC. The load stays OFF during the timeout and restart."),
                     "Test was not authorized")
             super()._sequence()

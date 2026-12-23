@@ -286,9 +286,17 @@ class MaynuoLoad:
         self._exchange(16, struct.pack(">HHB", address, len(data) // 2, len(data)) + data)
 
     def _command(self, command: int) -> None:
-        if command not in (1, 2, 42, 43):
+        if command == 26:
+            if not self.baxy_short_available():
+                raise MaynuoError("Short requires a commissioned BAXY M8437B.")
+        elif command not in (1, 2, 42, 43):
             raise MaynuoError("Unsupported load command.")
         self._write(0x0A00, struct.pack(">H", command))
+
+    def baxy_short_available(self) -> bool:
+        return (self.commissioned and self._identity == LoadIdentity(140, 42)
+                and self._modes == {0x3B01: "CC", 0x3B02: "CV"}
+                and (self.max_voltage, self.max_current, self.max_power) == (59, 56, 3100))
 
     def _require_commission(self):
         if not self.commissioned:
