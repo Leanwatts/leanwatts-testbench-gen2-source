@@ -86,6 +86,78 @@ class TestCurrentReduction(unittest.TestCase):
     def settle(self):
         return self.cycle._settle_current(40, 57, "Unload")
 
+    def test_production_dip_then_simulated_recovery_needs_two_new_confirmations(self):
+        from dataclasses import replace
+        # Only the dip voltage and target were observed on the station.
+        dip = replace(self.sample, v=55.665)
+        self.cycle.load.read.side_effect = [self.sample, dip] + [self.sample] * 4
+        def lag(duration):
+            self.clock.sleep(duration)
+            if self.cycle.load.read.call_count in (1, 3, 5):
+                self.rx.status_time = self.clock.now()
+        self.cycle.stop.wait.side_effect = lag
+        self.assertEqual(self.settle()["measured"], 40)
+        self.assertEqual(self.cycle.load.read.call_count, 6)
+        self.assertTrue(self.cycle.out.rows[1]["settling_dip"])
+        event, = self.cycle.out.station["voltage_dips"]
+        self.assertEqual(event["minimum_v"], 55.665)
+        self.assertTrue(event["recovered"])
+
+    def test_dip_window_is_fixed_and_sustained_dip_stops(self):
+        from dataclasses import replace
+        self.cycle.load.read.return_value = replace(self.sample, v=55.665, unreg=True)
+        with self.assertRaisesRegex(station.CycleAbort, "55.665 V outside"):
+            self.settle()
+        self.assertAlmostEqual(self.clock.now(), 11.5, delta=.101)
+        self.assertFalse(self.cycle.out.station["voltage_dips"][0]["recovered"])
+
+    def test_dip_recovery_read_after_window_is_too_late(self):
+        from dataclasses import replace
+        self.cycle.load.read.side_effect = [replace(self.sample, v=55.665), self.sample]
+        self.cycle.stop.wait.side_effect = lambda _: self.advance(1.6)
+        with self.assertRaisesRegex(station.CycleAbort, "recovery unconfirmed"):
+            self.settle()
+
+    def test_no_window_for_overshoot_deep_dip_zero_current_or_fault(self):
+        from dataclasses import replace
+        for change in (dict(v=58.001), dict(v=55.499), dict(v=55.665, i=0),
+                       dict(v=55.665, faults=("OCP",)), dict(v=55.665, remote=False),
+                       dict(v=55.665, i=56.2), dict(v=55.665, i=56)):
+            with self.subTest(change=change):
+                self.cycle.load.read.return_value = replace(self.sample, **change)
+                with self.assertRaises(station.CycleAbort):
+                    self.settle()
+                self.cycle.stop.wait.assert_not_called()
+
+    def test_stop_during_dip(self):
+        from dataclasses import replace
+        self.cycle.load.read.return_value = replace(self.sample, v=55.665)
+        self.cycle.stop.wait.side_effect = lambda _: setattr(self.cycle.stop.is_set, "return_value", True)
+        with self.assertRaisesRegex(station.CycleAbort, "Stopped by the operator"):
+            self.settle()
+        self.assertEqual(self.cycle.load.read.call_count, 1)
+
+    def test_independent_dip_windows_and_legacy_defaults(self):
+        from dataclasses import replace
+        r = self.cycle.r
+        self.assertEqual((r.transition_dip_s, r.unload_dip_s), (1.5, 1.5))
+        for key in ("transition_dip_s", "unload_dip_s"):
+            for bad in (-.1, True, 2.1, 1.55):
+                with self.assertRaises(ValueError):
+                    CanRecipe.parse({key: bad})
+        data = dict(r.to_dict(), transition_dip_s=2, unload_dip_s=0)
+        self.cycle.r = CanRecipe.parse(data)
+        self.assertEqual(self.cycle.r.to_dict(), data)
+        self.cycle.load.read.return_value = replace(self.sample, v=55.665)
+        with self.assertRaisesRegex(station.CycleAbort, "outside"):
+            self.settle()
+        self.cycle.stop.wait.assert_not_called()
+        target = replace(self.sample, v=53, cv_set=53, i=50)
+        self.rx.info["dc_a"] = 50
+        self.cycle.worker.sent_target = (50, 9)
+        self.cycle.load.read.side_effect = [replace(target, v=51.665, unreg=True), target, target]
+        self.assertEqual(self.cycle._settle_current(50, 53, "Setpoint 2")["measured"], 50)
+
     def test_report_3_with_simulated_recovery(self):
         from dataclasses import replace
         # First Maynuo unload reading from report 3. Later clean readings are simulated.
@@ -435,6 +507,33 @@ class Test16S(unittest.TestCase):
         self.assertEqual(cells["C5"], "INCOMPLETE")
         self.assertEqual(list(cells.values()).count("SKIPPED"), 5)
         self.assertIn("Disabled in recipe", cells.values())
+
+    def test_production_basic_path_reduces_in_small_steps_and_still_verifies_stop(self):
+        svc = self.b.svc
+        svc.save_recipe(dict(svc.operating_preset, down1=50, down2=45, down3=40, down4=5,
+                             run_soc=False, run_timeout=False, run_short=False, run_clamp=False,
+                             run_voltage=False, run_cutoff=False))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(result.shutdown_verified)
+        self.assertFalse(self.restarts or self.display)
+        self.assertTrue(self.bus.commands[-1])
+        steps = result.details["aft_steps"]
+        for key in ("soc", "lcd", "timeout", "restart", "short", "clamp", "voltage", "cutoff"):
+            self.assertEqual(steps[key]["state"], "SKIPPED")
+        for key in ("can", "fw", "ocv", "point1", "point2", "unload", "off", "stop", "local"):
+            self.assertEqual(steps[key]["state"], "PASS")
+        requests = [a for a, stop in self.bus.requests if not stop]
+        ramp = requests[requests.index(50):]
+        self.assertEqual(ramp[-1], 5)
+        self.assertTrue(all(0 <= x-y <= 3 for x,y in zip(ramp, ramp[1:])))
+        self.assertEqual([q["target"] for q in result.details["can"]["unload"]], [45, 40, 5])
+        dest = self.b.tmp / "basic.xlsx"
+        svc.export_summary(self.session.id, dest)
+        cells = report_cells(dest)
+        self.assertEqual(cells["C5"], "INCOMPLETE")
+        self.assertGreaterEqual(list(cells.values()).count("SKIPPED"), 8)
 
     def test_operating_setpoints(self):
         svc = self.b.svc

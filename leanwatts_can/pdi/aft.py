@@ -9,7 +9,9 @@ from .summary import paired_estimate, point_estimate
 
 PROTECTIONS = ("short", "clamp", "voltage", "cutoff")
 TEST_NAMES = {"short": "short circuit", "clamp": "current limiting",
-              "voltage": "voltage limiting", "cutoff": "voltage cutoff"}
+              "voltage": "voltage limiting", "cutoff": "voltage cutoff",
+              "soc": "SOC echo", "lcd": "LCD confirmation",
+              "timeout": "CAN timeout", "restart": "CAN restart"}
 BLOCKED = {"short": "Timed short unavailable", "clamp": "Bridge limit 55 A",
            "voltage": "Bridge limit 58.4 V", "cutoff": "60 V request unavailable"}
 

@@ -140,7 +140,7 @@ class RecipeDialog(QDialog):
                 def show_plan():
                     steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
                     QMessageBox.information(self, "AFT qualification plan",
-                                            steps + "\n\nChoose protection tests in steps 5 and 8. Skipped or blocked checks leave AFT incomplete. "
+                                            steps + "\n\nChoose optional tests in steps 3, 5, 8 and 9. Skipped or blocked checks leave AFT incomplete. "
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
@@ -196,7 +196,35 @@ class RecipeDialog(QDialog):
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
-            for key, fields in (("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
+            self.basic_button = QPushButton("Basic tests only")
+            self.basic_button.setToolTip("Keep identity, OCV, both operating points, controlled unload and verified shutdown. Save to apply.")
+            def basic_only():
+                for box in self.checks.values():
+                    box.setChecked(False)
+            self.basic_button.clicked.connect(basic_only)
+            options = QHBoxLayout()
+            options.addWidget(self.basic_button)
+            self.section_reset = QPushButton("Reset this section")
+            self.section_reset.setToolTip("Restore defaults for this tab only, including its test switches. Review before saving.")
+            self.section_reset.clicked.connect(self._section_defaults)
+            options.addWidget(self.section_reset)
+            self.optional_status = caption()
+            options.addWidget(self.optional_status, 1)
+            body.addLayout(options)
+            def refresh_options():
+                for parent_key, child in (("run_soc", "run_lcd"), ("run_timeout", "run_restart")):
+                    enabled = self.checks[parent_key].isChecked()
+                    self.checks[child].setEnabled(enabled)
+                    if not enabled:
+                        self.checks[child].setChecked(False)
+                count = sum(not box.isChecked() for box in self.checks.values())
+                self.optional_status.setText(f"{count} skipped • AFT incomplete • Save to apply" if count else "All optional checks enabled")
+            for box in self.checks.values():
+                box.toggled.connect(refresh_options)
+            refresh_options()
+            for key, fields in (("run_soc", ("soc1", "soc2", "soc_s")),
+                                ("run_timeout", ("pause_s", "decay_s")), ("run_restart", ("restart_s",)),
+                                ("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
                                 ("run_clamp", ("clamp_min", "clamp_max")),
                                 ("run_voltage", ("max_voltage",)), ("run_cutoff", ("cutoff_low", "cutoff_high"))):
                 for name in fields:
@@ -270,10 +298,20 @@ class RecipeDialog(QDialog):
             values.update({k: box.isChecked() for k, box in self.checks.items()})
         return values
 
+    def _section_defaults(self):
+        index = self.tabs.currentIndex()
+        self._restore_fields(set(self.sections[index][1]))
+        self.error.setText("Section defaults restored. Review enabled tests and limits before saving.")
+
     def _defaults(self):
-        if self.sections:
+        self._restore_fields(None)
+
+    def _restore_fields(self, keys):
+        if self.sections and (keys is None or "index" in keys):
             self.adapter.setCurrentIndex(self.adapter.findData("waveshare"))
         for key, _label, default, *_ in self.fields:
+            if keys is not None and key not in keys:
+                continue
             if key in self.checks:
                 self.checks[key].setChecked(default)
             else:
@@ -2156,10 +2194,13 @@ class PdiPage(QWidget):
             lines.append(f"CAN · FW {firmware_label(can.get('firmware'))} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
             if can.get("soc_echoes"):
                 soc = " then ".join(f"{value}%" for value in can["soc_echoes"])
-                lines.append(f"SOC echo {soc}   /   LCD {'confirmed' if can.get('lcd_confirmed') else 'unconfirmed'}")
+                lcd = "skipped" if result.details.get("aft_steps", {}).get("lcd", {}).get("state") == "SKIPPED" else (
+                    "confirmed" if can.get("lcd_confirmed") else "unconfirmed")
+                lines.append(f"SOC echo {soc}   /   LCD {lcd}")
             if "pause_elapsed_s" in can:
-                lines.append(f"CAN pause {can['pause_elapsed_s']:g} s   /   {can['timeout_v']:g} V   /   "
-                             f"Restart {'verified' if can.get('restart_verified') else 'unverified'}")
+                restart = "skipped" if result.details.get("aft_steps", {}).get("restart", {}).get("state") == "SKIPPED" else (
+                    "verified" if can.get("restart_verified") else "unverified")
+                lines.append(f"CAN pause {can['pause_elapsed_s']:g} s   /   {can['timeout_v']:g} V   /   Restart {restart}")
             if "final_v" in can:
                 lines.append(f"Final output {can['final_v']:g} V   /   STOP {'verified' if can.get('stopped') else 'unverified'}")
         self.result_detail.setText("\n".join(str(item) for item in lines))
