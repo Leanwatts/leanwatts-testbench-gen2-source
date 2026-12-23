@@ -44,6 +44,85 @@ class Bus:
         self.closed = True
 
 
+class TestCurrentReduction(unittest.TestCase):
+    """Maynuo and CAN readbacks on a virtual clock. No hardware or real waits."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from leanwatts_can.pdi.load import LoadSample, SimClock
+        self.clock = SimClock(start=10)
+        timer = patch.object(station, "monotonic", self.clock.now)
+        timer.start()
+        self.addCleanup(timer.stop)
+        self.sample = LoadSample(10, 57, 40, True, "CV", 0, 57, remote=True)
+        self.rx = SimpleNamespace(info={"dc_a": 40}, status_time=10)
+        cycle = self.cycle = object.__new__(station.StationCycle)
+        cycle.r = CanRecipe.parse(dict(current=55, current2=50, cv1=53, cv2=57, minimum=48, maximum=56, max_w=3100))
+        cycle.worker = SimpleNamespace(error="", ident=None, rx=self.rx, sent_target=(40, 9))
+        cycle.clock, cycle.until = self.clock.now, 100
+        cycle.stop = Mock()
+        cycle.stop.is_set.return_value = False
+        cycle.stop.wait.side_effect = self.advance
+        cycle.second_v, cycle.max_a = 57, 56
+        cycle.out = SimpleNamespace(rows=[], station={})
+        cycle.load, cycle.on_reading, cycle.on_log = Mock(), Mock(), Mock()
+
+    def advance(self, duration):
+        self.clock.sleep(duration)
+        self.rx.status_time = self.clock.now()
+
+    def settle(self):
+        return self.cycle._settle_current(40, 57, "Unload")
+
+    def test_report_3_with_simulated_recovery(self):
+        from dataclasses import replace
+        # First Maynuo unload reading from report 3. Later clean readings are simulated.
+        transient = replace(self.sample, v=56.99934768676758, i=50.02398681640625, unreg=True)
+        self.cycle.load.read.side_effect = [transient, self.sample, self.sample]
+        self.assertEqual(self.settle()["measured"], 40)
+        self.assertEqual([q["flags"] for q in self.cycle.out.rows], [32, 0, 0])
+
+    def test_unreg_resets_confirmation_and_requires_fresh_can(self):
+        from dataclasses import replace
+        self.cycle.load.read.side_effect = [self.sample, replace(self.sample, unreg=True)] + [self.sample]*3
+        def lag(duration):
+            self.clock.sleep(duration)
+            if self.clock.now() > 10.25:
+                self.rx.status_time = self.clock.now()
+        self.cycle.stop.wait.side_effect = lag
+        self.settle()
+        self.assertEqual(self.cycle.load.read.call_count, 5)
+
+    def test_unreg_cannot_extend_deadline(self):
+        from dataclasses import replace
+        self.cycle.load.read.return_value = replace(self.sample, unreg=True)
+        with self.assertRaisesRegex(station.CycleAbort, "8 s: Maynuo UNREG"):
+            self.settle()
+        self.assertAlmostEqual(self.clock.now(), 18, delta=.101)
+
+    def test_faults_and_changed_settings_still_abort_on_first_sample(self):
+        from dataclasses import replace
+        for change, reason in ((dict(faults=("OCP",)), "protection fault"),
+                               (dict(remote=False), "load changed"), (dict(input_on=False), "load changed"),
+                               (dict(mode="CC"), "load changed"), (dict(cv_set=53), "setting changed"),
+                               (dict(v=55), "outside"), (dict(v=59), "station limits"),
+                               (dict(i=56.1), "station limits"), (dict(i=55), "station limits")):
+            with self.subTest(change=change):
+                self.cycle.load.read.return_value = replace(self.sample, unreg=True, **change)
+                with self.assertRaisesRegex(station.CycleAbort, reason):
+                    self.settle()
+                self.cycle.stop.wait.assert_not_called()
+
+    def test_stop_while_unregulated(self):
+        from dataclasses import replace
+        self.cycle.load.read.return_value = replace(self.sample, unreg=True)
+        self.cycle.stop.wait.side_effect = lambda _: setattr(self.cycle.stop.is_set, "return_value", True)
+        with self.assertRaisesRegex(station.CycleAbort, "Stopped by the operator"):
+            self.settle()
+        self.assertEqual(self.cycle.load.read.call_count, 1)
+
+
 class TestStation(unittest.TestCase):
     def setUp(self):
         pin = patch.object(station, "PIN", hashlib.sha256(CODE.encode()).hexdigest())
@@ -216,6 +295,8 @@ class Test16S(unittest.TestCase):
             self.restarts.append((now-self.last_tx, amps))
         self.last_tx = now
         if load.input_on and not stop and amps < self.command:
+            if load.cv_set < 54:
+                load.i_cv53 = amps
             load.i_cv55 = amps
         load.charger_on = not stop
         self.bus.commands.append(stop)
@@ -274,7 +355,7 @@ class Test16S(unittest.TestCase):
         self.assertEqual(self.restarts[0][1], 5)
         self.assertEqual(self.bus.commands[-4:], [True]*4)
         self.assertTrue(result.details["can"]["output_low"])
-        self.assertAlmostEqual(result.measurements["efficiency_pct"], 95, places=1)
+        self.assertAlmostEqual(result.measurements["efficiency_pct"], 95 * .99, places=2)
         report = self.b.tmp / "test.csv"
         self.b.svc.export_full_csv(self.session.id, report)
         with report.open(encoding="utf-8-sig") as f:
@@ -283,17 +364,100 @@ class Test16S(unittest.TestCase):
         self.assertIn("Point 2 AC W", rows[0])
         self.assertIn("Restart verified", rows[0])
 
+    def test_operating_setpoints(self):
+        svc = self.b.svc
+        self.assertEqual(svc.recipe().second_current, 10)
+        with self.assertRaises(ValueError):
+            svc.save_recipe(dict(svc.operating_preset, current2=55))
+        with self.assertRaises(ValueError):
+            svc.save_recipe(dict(svc.operating_preset, max_w=2900))
+        svc.save_recipe(dict(svc.operating_preset, voltage_tolerance=.6, current_tolerance=1.5))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        can = result.details["can"]
+        self.assertEqual(can["transition"], dict(cv=53, target=50, measured=50, can_a=50))
+        self.assertGreaterEqual(can["load_peak_v"], 58.4)
+        self.assertIn((55, False), self.bus.requests)
+        self.assertIn((50, False), self.bus.requests)
+        self.assertNotIn((60, False), self.bus.requests)
+        # Later recipe edits must not change a historical report.
+        svc.save_recipe(dict(voltage_tolerance=1.2, current_tolerance=2.2))
+        import csv
+        full = self.b.tmp / "full.csv"
+        svc.export_full_csv(self.session.id, full)
+        with full.open(encoding="utf-8-sig") as f:
+            row = next(csv.DictReader(f))
+        self.assertEqual(row["Final barcode serial number"], "EXAMPLE1")
+        self.assertIn("Work order number", row)
+        self.assertEqual(float(row["Point 2 AC min V"]), 230)
+        self.assertEqual(row["Voltage tolerance V"], "0.6")
+        self.assertEqual(row["Current tolerance A"], "1.5")
+        self.assertEqual(row["60 A request (A)"], "BLOCKED")
+        self.assertEqual(float(row["Point 1 min V"]), 52.4)
+        self.assertEqual(float(row["Point 2 max A"]), 51.5)
+        self.assertTrue(row["Point 2 Estimated efficiency % (PF 1)"])
+        dest = self.b.tmp / "report.html"
+        svc.export_summary(self.session.id, dest)
+        report = dest.read_text(encoding="utf-8")
+        for label in ("±0.6 V, ±1.5 A", "53 V, 55 A", "57 V, 50 A", "output stays ON", "2915.00", "2850.00"):
+            self.assertIn(label, report)
+
     def test_full_current_and_advisory_eic(self):
         self.b.svc.save_recipe(dict(current=55, minimum=53, maximum=56, max_w=3100))
         self.b.load_kw.update(i_cv53=53.98, i_cv55=53.46)
         self.b.eic_kw["pf"] = 1.02
         result = self.attempt()
         self.assertEqual(result.result, "PASS", result.reasons)
-        self.assertTrue(result.warnings)
+        self.assertFalse(result.warnings)
+        self.assertAlmostEqual(result.measurements["efficiency_pct"], 95 * 1.02, places=2)
+        self.assertEqual(result.details["analyzer_pf55"], 1.02)
+        self.assertEqual(result.details["assumed_pf"], 1)
+        self.assertFalse(result.details["can"].get("eic_notes"))
+        self.assertFalse(result.measurements["efficiency_validated"])
         self.assertEqual([x["target"] for x in result.details["can"]["unload"]], [40, 25, 10, 5])
         dest = self.b.tmp / "report.html"
         self.b.svc.export_summary(self.session.id, dest)
-        self.assertIn("EXAMPLE1", dest.read_text(encoding="utf-8"))
+        html = dest.read_text(encoding="utf-8")
+        self.assertIn("EXAMPLE1", html)
+        self.assertIn("96.90", html)
+        self.assertIn("PF 1.00", html)
+        self.assertIn("Automated Functional Test", html)
+        self.assertIn("54 V, 55 A", html)
+        self.assertEqual(html.count("EXAMPLE1"), 1)
+        self.b.svc.export_summary(self.session.id, dest, "Lead & QA", customer="Example Co", work_order="WO-001",
+                                  inspector="Inspector <A>", process="Remote", inspection_date="01 Feb 2026")
+        html = dest.read_text(encoding="utf-8")
+        for item in ("Lead &amp; QA", "Example Co", "WO-001", "Inspector &lt;A&gt;", "Remote", "01 Feb 2026"):
+            self.assertIn(item, html)
+        self.assertEqual(html.split("</table>")[0].count("<tr>"), 4)
+
+    def test_line_variation_and_missing_pair(self):
+        from leanwatts_can.pdi.summary import paired_estimate, point_estimate
+        rows = [dict(ac=v, amps=3000/v, v=57, i=50) for v in (250, 230, 240, 231, 232)]
+        m = paired_estimate(rows)
+        self.assertEqual((m["ac_min_v"], m["ac_max_v"]), (230, 250))
+        self.assertAlmostEqual(point_estimate(m)[1], 95)
+        rows[1]["amps"] = None
+        self.assertEqual(point_estimate(paired_estimate(rows)), (None, None))
+
+    def test_window_tracks_baxy_recipe_tolerance(self):
+        from types import SimpleNamespace
+        cycle = object.__new__(station.StationCycle)
+        cycle.r = SimpleNamespace(voltage_tolerance=.8)
+        window = []
+        for n in range(5):
+            result = cycle.cv_window(window, dict(t=n, v=53.7, i=55, flags=0), 53, 56)
+        self.assertTrue(result["ok"])
+        self.assertFalse(cycle.cv_window(window, dict(t=5, v=53.9, i=55, flags=0), 53, 56)["ok"])
+        self.assertEqual(window, [])
+
+    def test_pf_one_with_missing_input(self):
+        from leanwatts_can.pdi.summary import unity_estimate
+        for value in (None, 0, float("nan")):
+            self.assertEqual(unity_estimate(230, value, 54, 53), (None, None))
+        self.assertEqual(unity_estimate(230, 14, 54, 0), (3220, 0))
+        self.assertAlmostEqual(unity_estimate(231.838693, 13.767983, 54.006686, 53.457883)[1], 90.44885, places=4)
 
     def test_silent_live_output_inhibits_restart(self):
         self.allow_timeout = False

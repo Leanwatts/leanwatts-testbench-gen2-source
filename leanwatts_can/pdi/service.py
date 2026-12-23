@@ -80,6 +80,8 @@ class Callbacks:
     on_prompt: Callable[[str, str], bool] = lambda kind, text: True    # "charger_on" blocks until confirmed
     on_log: Callable[[str], None] = lambda text: None
     on_final: Callable[[str, float], None] = lambda stage, value: None  # the accepted value of a finished stage
+    on_dc: Callable[[float, float], None] = lambda v, a: None
+    on_aft: Callable[[str, str, str], None] = lambda key, state, value: None
 
 
 @dataclass
@@ -677,7 +679,7 @@ class PdiService:
             base = self.report_basename(session_id)
             jobs = [(f"{base}_Full.csv", self.export_full_csv)]
             if self.variant == "baxy":
-                jobs.append((f"{base}_Summary.html", self.export_summary))
+                jobs.append((f"{base}_AFT.html", self.export_summary))
             if self.store.session(session_id)["mode"] == "wo":
                 jobs.append((f"{base}_Range.csv", self.export_range_csv))
             if self.variant == "akasa":
@@ -773,6 +775,9 @@ class PdiService:
                                on_log=lambda t: safe(cb.on_log, t))
                 try:
                     cyc.on_final = lambda k, v: safe(cb.on_final, k, v)
+                    if self.variant == "baxy":
+                        cyc.on_dc = lambda v, a: safe(cb.on_dc, v, a)
+                        cyc.on_aft = lambda k, state, value: safe(cb.on_aft, k, state, value)
                 except Exception:
                     pass  # an engine without the hook simply shows live values
                 try:

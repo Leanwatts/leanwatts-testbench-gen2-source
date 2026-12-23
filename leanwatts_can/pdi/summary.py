@@ -8,6 +8,20 @@ def _fin(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def firmware_hex(raw):
+    return f"0x{raw:02X}" if type(raw) is int and 0 <= raw <= 255 else None
+
+
+def firmware_version(raw):
+    # Only the confirmed 16S version has a known display mapping. Preserve legacy codes.
+    return "6.6" if raw == 0x42 else firmware_hex(raw)
+
+
+def firmware_label(raw):
+    code = firmware_hex(raw)
+    return f"6.6 ({code})" if code == "0x42" else code or "—"
+
+
 def _avg(rows, k):
     return sum(r[k] for r in rows) / 5 if len(rows) == 5 and all(_fin(r.get(k)) for r in rows) else None
 
@@ -22,6 +36,41 @@ def power_factor(volts, amps, watts):
         return None
     va = volts * amps
     return abs(watts) / va if _fin(va) and va > 0 and abs(watts) <= va else None
+
+
+def unity_estimate(ac_v, ac_a, dc_v, dc_a):
+    """BAXY uses the product of the stable means, with assumed single-phase PF 1."""
+    if not all(_fin(x) and x > 0 for x in (ac_v, ac_a)):
+        return None, None
+    watts = ac_v * ac_a
+    if not _fin(watts) or watts <= 0:
+        return None, None
+    if not all(_fin(x) and x >= 0 for x in (dc_v, dc_a)):
+        return watts, None
+    efficiency = 100 * dc_v * dc_a / watts
+    return watts, efficiency if _fin(efficiency) else None
+
+
+def paired_estimate(rows):
+    """BAXY only. Pair volts and amps before averaging to account for changes in line voltage."""
+    if len(rows) != 5:
+        return {}
+    pairs = [unity_estimate(*(q.get(k) for k in ("ac", "amps", "v", "i"))) for q in rows]
+    if any(w is None or eff is None for w, eff in pairs):
+        return {"paired_ac_w": None, "paired_dc_w": None}
+    return {"paired_ac_w": sum(w for w, _ in pairs) / len(rows),
+            "paired_dc_w": sum(q["v"] * q["i"] for q in rows) / len(rows),
+            "ac_min_v": min(q["ac"] for q in rows), "ac_max_v": max(q["ac"] for q in rows)}
+
+
+def point_estimate(point):
+    if "paired_ac_w" in point:
+        ac, dc = point["paired_ac_w"], point.get("paired_dc_w")
+        if _fin(ac) and ac > 0 and _fin(dc) and dc >= 0:
+            return ac, 100 * dc / ac
+        return None, None
+    # Historical runs stored means only.
+    return unity_estimate(*(point.get(k) for k in ("ac_v", "ac_a", "v", "a")))
 
 
 def _stable_pf(samples):

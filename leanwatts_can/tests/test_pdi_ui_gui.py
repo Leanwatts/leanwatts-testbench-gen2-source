@@ -72,19 +72,28 @@ class PdiGuiTests(unittest.TestCase):
         editor = RecipeDialog(svc)
         self.addCleanup(editor.deleteLater)
         self.assertEqual([editor.tabs.tabText(n) for n in range(editor.tabs.count())],
-                         ["1  CAN + EIC", "2  OCV", "3  SOC", "4  Load + EIC", "5  Unload", "6  Timeout + STOP"])
+                         ["1  CAN + EIC", "2  OCV", "3  SOC", "4  Point 1", "5  Short + limit",
+                          "6  Point 2", "7  Unload", "8  Voltage + cutoff", "9  Timeout + STOP"])
         self.assertFalse(w.pdi_page.eic_port.isHidden())
         self.assertEqual(editor.spins['maximum'].maximum(), 56)
         self.assertEqual(editor.spins['current'].maximum(), 55)
         self.assertEqual(editor.spins['trip_v'].value(), 59)
         self.assertEqual(editor.adapter.currentData(), 'waveshare')
         self.assertIn("540 W", editor.power.text())
+        self.assertIn("6.6 (0x42)", editor.spins["firmware"].text())
+        self.assertEqual(editor.values()["firmware"], 66)
+        editor.point_preset.click()
+        for value in ("53 V, 55 A", "57 V, 50 A", "2,915 W", "2,850 W"):
+            self.assertIn(value, editor.power.text())
+        editor._defaults()
         with self.assertRaisesRegex(ValueError, "Review and save"):
             svc.validate_run()
         editor.spins["minimum"].setValue(11)
         editor._save()
         self.assertIsNone(editor.saved)
         editor.spins["minimum"].setValue(9)
+        editor.spins["a1_min"].setValue(9)
+        editor.spins["a2_min"].setValue(9)
         editor._save()
         self.assertEqual(editor.saved.minimum, 9)
         for index in (0, 1):
@@ -92,12 +101,42 @@ class PdiGuiTests(unittest.TestCase):
             w.pdi_variant.setCurrentIndex(index)
             w.gen1_card.click()
             w.pdi_recipes.refresh()
-            self.assertEqual(w.pdi_recipes.categories.count(), 6 if index else 0)
+            self.assertEqual(w.pdi_recipes.categories.count(), 9 if index else 0)
             values = w.pdi_controller.service.recipe().to_dict()
             if index:
                 self.assertEqual(values["minimum"], 9)
             else:
                 self.assertNotIn("minimum", values)
+
+    def test_live_aft_serial_timestamp_and_readings(self):
+        from PySide6.QtCore import Qt
+        from leanwatts_can.tests.test_pdi_support import OP
+        from leanwatts_can.pdi_aft import finished_local
+        w = self.window
+        w.pdi_variant.setCurrentIndex(1)
+        w.gen1_card.click()
+        ctl = w.pdi_controller
+        ctl.service.save_recipe(ctl.service.operating_preset)
+        ctl.open_session(mode="individual", operator=OP)
+        p = w.pdi_page
+        p._show_scan()
+        p._load_recipe()
+        stamp = "2026-12-23T07:35:07.551Z"
+        rows = [dict(result="PASS", oem="EXAMPLE1", finished_at=stamp)]
+        with patch.object(ctl.session, "rows", return_value=rows):
+            p.refresh_session()
+        self.assertEqual(p.table.item(0, 2).data(Qt.ItemDataRole.UserRole), "EXAMPLE1")
+        self.assertIn(finished_local(stamp), p.table.item(0, 2).text())
+        self.assertIn("INCOMPLETE", p.table.item(0, 8).text())
+        live = p.aft_live
+        ctl.dc_preview.emit(53, 55)
+        self.assertIn("55.000 A", live.dc.text())
+        ctl.aft.emit("point1", "PASS", "55 A")
+        ctl.aft.emit("point2", "RUNNING", "Starting")
+        self.assertEqual(live.grid.item(live.index["point1"], 2).text(), "55 A")
+        self.assertEqual(live.grid.item(live.index["point2"], 3).text(), "RUNNING")
+        p._reset_phases()
+        self.assertEqual(live.grid.item(live.index["point1"], 3).text(), "WAITING")
 
     def test_pdi_and_firmware_are_in_separate_workflows(self):
         self.window.gen1_card.click()
