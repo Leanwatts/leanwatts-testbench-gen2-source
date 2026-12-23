@@ -204,6 +204,10 @@ class RecipeDialog(QDialog):
             self.basic_button.clicked.connect(basic_only)
             options = QHBoxLayout()
             options.addWidget(self.basic_button)
+            self.section_reset = QPushButton("Reset this section")
+            self.section_reset.setToolTip("Restore defaults for this tab only, including its test switches. Review before saving.")
+            self.section_reset.clicked.connect(self._section_defaults)
+            options.addWidget(self.section_reset)
             self.optional_status = caption()
             options.addWidget(self.optional_status, 1)
             body.addLayout(options)
@@ -294,10 +298,20 @@ class RecipeDialog(QDialog):
             values.update({k: box.isChecked() for k, box in self.checks.items()})
         return values
 
+    def _section_defaults(self):
+        index = self.tabs.currentIndex()
+        self._restore_fields(set(self.sections[index][1]))
+        self.error.setText("Section defaults restored. Review enabled tests and limits before saving.")
+
     def _defaults(self):
-        if self.sections:
+        self._restore_fields(None)
+
+    def _restore_fields(self, keys):
+        if self.sections and (keys is None or "index" in keys):
             self.adapter.setCurrentIndex(self.adapter.findData("waveshare"))
         for key, _label, default, *_ in self.fields:
+            if keys is not None and key not in keys:
+                continue
             if key in self.checks:
                 self.checks[key].setChecked(default)
             else:
@@ -2180,10 +2194,13 @@ class PdiPage(QWidget):
             lines.append(f"CAN · FW {firmware_label(can.get('firmware'))} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
             if can.get("soc_echoes"):
                 soc = " then ".join(f"{value}%" for value in can["soc_echoes"])
-                lines.append(f"SOC echo {soc}   /   LCD {'confirmed' if can.get('lcd_confirmed') else 'unconfirmed'}")
+                lcd = "skipped" if result.details.get("aft_steps", {}).get("lcd", {}).get("state") == "SKIPPED" else (
+                    "confirmed" if can.get("lcd_confirmed") else "unconfirmed")
+                lines.append(f"SOC echo {soc}   /   LCD {lcd}")
             if "pause_elapsed_s" in can:
-                lines.append(f"CAN pause {can['pause_elapsed_s']:g} s   /   {can['timeout_v']:g} V   /   "
-                             f"Restart {'verified' if can.get('restart_verified') else 'unverified'}")
+                restart = "skipped" if result.details.get("aft_steps", {}).get("restart", {}).get("state") == "SKIPPED" else (
+                    "verified" if can.get("restart_verified") else "unverified")
+                lines.append(f"CAN pause {can['pause_elapsed_s']:g} s   /   {can['timeout_v']:g} V   /   Restart {restart}")
             if "final_v" in can:
                 lines.append(f"Final output {can['final_v']:g} V   /   STOP {'verified' if can.get('stopped') else 'unverified'}")
         self.result_detail.setText("\n".join(str(item) for item in lines))

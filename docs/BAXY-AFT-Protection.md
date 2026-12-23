@@ -24,6 +24,8 @@ The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The 
 
 ## Version 1.2.23
 
+**Reset this section** restores the selected tab only, including its optional tests. **Restore Defaults** resets all sections. Both restore factory values, so review limits and enabled tests before saving. Use the rated preset in step 4 to restore the paired 53 V / 55 A and 57 V / 50 A operating points.
+
 In Recipes → Edit recipe, choose **Basic tests only** and Save to clear the eight optional checks without changing the operating points. Step 3 controls SOC echo and LCD, step 5 short and current limit, step 8 voltage limit and cutoff, and step 9 CAN timeout and restart. Disabling SOC also disables LCD. Disabling timeout also disables restart. Re-enable dependent checks explicitly. Existing recipes keep their selections. New switches default to enabled.
 
 Basic checks retain station and charger identity, firmware, OCV, both operating points, controlled unloading, load OFF, CAN STOP, local control and final DC verification. A basic pass with skipped checks remains AFT INCOMPLETE. It does not qualify the skipped protections. The full CSV identifies skipped checks and the Excel summary uses the saved attempt settings.

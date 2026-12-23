@@ -43,6 +43,8 @@ and reports are preserved. The small update replaces changed application files i
 place and keeps a recovery backup.
 
 WHAT IS NEW IN 1.2.23
+- Reset this section restores only the current tab, including test switches.
+  Review limits and enabled tests before saving.
 - BAXY Recipes > Edit recipe > Basic tests only > Save disables the eight
   optional checks in steps 3, 5, 8 and 9. AFT remains incomplete when skipped.
   Both operating points and verified shutdown remain mandatory.
