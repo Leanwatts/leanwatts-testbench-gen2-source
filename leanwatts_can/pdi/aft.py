@@ -89,6 +89,8 @@ def short_samples(phase, recipe, guard):
             for sample in source:
                 if errors:
                     raise CycleAbort("Short release request failed")
+                if not sample.input_on:
+                    raise CycleAbort("Load input OFF during short")
                 if not sample.short_active:
                     timer.cancel()
                     yield sample
@@ -106,6 +108,8 @@ def short_samples(phase, recipe, guard):
             if timer.is_alive() or errors:
                 raise CycleAbort("Short release request unverified")
         for sample in source:
+            if not sample.input_on:
+                raise CycleAbort("Load input OFF during recovery")
             if sample.short_active:
                 release()
                 raise CycleAbort("Unexpected short after release")
@@ -158,13 +162,27 @@ def protection_step(cycle, key):
                     if len(rows) >= 4096:
                         raise CycleAbort("Observation limit reached")
                     rows.append(sample)
-                    cycle.aft(key, "RUNNING", f"{sample.v:.3f} V / {sample.a:.3f} A")
+                    stage = ""
+                    if key == "short":
+                        if sample.short_active:
+                            stage = "Short · " if abs(sample.a) > r.zero_a else "Zero current · "
+                        else:
+                            stage = "CV recovery · " if len(rows) > 5 else "Baseline · "
+                    cycle.aft(key, "RUNNING", f"{stage}{sample.v:.3f} V / {sample.a:.3f} A")
         if phase.restored is not True:
             raise CycleAbort(f"{key}: station recovery unverified")
         cycle.guard()
         evaluate = {"short": short_recovery, "clamp": current_limit, "voltage": voltage_limit, "cutoff": cutoff}[key]
         result = evaluate(rows, limits, require_shutdown=True) if key == "voltage" else evaluate(rows, limits)
     except Exception as exc:
+        if key == "short":
+            from .protection import short_evidence
+            during = [s for s in rows if s.short_active]
+            if during:
+                after = [s for s in rows if s.t > during[-1].t]
+                evidence[key].update(short_evidence(during, after, r.zero_a))
+            if "input OFF" in str(exc):
+                evidence[key]["interrupted"] = True
         evidence[key]["reason"] = str(exc)
         cycle.aft(key, "REVIEW", str(exc))
         raise CycleAbort(f"{key}: {exc}") from exc
@@ -176,7 +194,7 @@ def protection_step(cycle, key):
     value = result.get(field)
     label = f"{value:.3f} {unit}" if value is not None else result.get("reason", "Unverified")
     if key == "short" and value is not None:
-        label = f"{result['short_s']:.2f} s / {value:.2f} s"
+        label = f"Zero {result['zero_delay_s']:.2f} s / recovery {value:.2f} s"
     state = result["status"]
     if key == "voltage" and state == "PASS":
         label += " peak / OFF"

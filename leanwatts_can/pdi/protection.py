@@ -109,6 +109,20 @@ def current_limit(samples, limits=Limits()):
     return result
 
 
+def short_evidence(during, after, zero_a):
+    """Observed milestones, independent of whether recovery is eligible for grading."""
+    result = {"minimum_a": min(abs(s.a) for s in during)}
+    if after:
+        result["short_s"] = after[0].t - during[0].t
+    if zero_a is not None and 0 < zero_a < 1:
+        first = next((s for s in during if s.input_on and abs(s.a) <= zero_a), None)
+        if first is not None:
+            result.update(zero_delay_s=first.t - during[0].t, shutdown="Observed")
+        else:
+            result["shutdown"] = "Unverified"
+    return result
+
+
 def short_recovery(samples, limits):
     rows = _checked(samples)
     if not rows:
@@ -117,24 +131,26 @@ def short_recovery(samples, limits):
     if [state for state, _ in sections] != [False, True, False]:
         raise ValueError("Expected one confirmed short and release")
     before, during, after = [group for _, group in sections]
-    if not _rated(before[-5:], 55) or not all(s.input_on and s.request_a == 55
-                                              and s.request_v == 58.4 for s in rows):
-        raise ValueError("Rated baseline or uninterrupted request missing")
-    duration = after[0].t - during[0].t
-    result = {"short_s": duration, "minimum_a": min(abs(s.a) for s in during), "status": "REVIEW"}
+    result = dict(short_evidence(during, after, limits.zero_a), status="REVIEW")
+    if not _rated(before[-5:], 55):
+        return dict(result, reason="Rated baseline missing")
+    if not all(s.input_on for s in during + after):
+        return dict(result, interrupted=True, reason="Load input turned OFF during short or recovery")
+    if not all(s.request_a == 55 and s.request_v == 58.4 for s in rows):
+        return dict(result, interrupted=True, reason="CAN request changed during short or recovery")
     if any(x is None or not isfinite(x) or x <= 0 for x in
-           (limits.zero_a, limits.short_s, limits.recovery_s)):
+           (limits.zero_a, limits.short_s, limits.recovery_s)) or limits.zero_a >= 1:
         return result
-    if limits.zero_a >= 1:
-        return result
-    if duration > limits.short_s or result["minimum_a"] > limits.zero_a:
-        return dict(result, status="FAIL", shutdown="Unverified")
-    result.update(shutdown="Observed")
+    if result["short_s"] > limits.short_s:
+        return dict(result, status="FAIL", reason="Short duration exceeded")
+    if result.get("shutdown") != "Observed":
+        return dict(result, status="FAIL", reason="Zero current not observed")
     for i in range(len(after)-4):
         if _rated(after[i:i+5], 55):
             delay = after[i].t - after[0].t
             return dict(result, recovery_s=delay, status="PASS" if delay <= limits.recovery_s else "FAIL")
-    return dict(result, status="FAIL" if after[-1].t-after[0].t >= limits.recovery_s else "REVIEW")
+    return dict(result, status="FAIL" if after[-1].t-after[0].t >= limits.recovery_s else "REVIEW",
+                reason="Rated output not confirmed")
 
 
 def voltage_limit(samples, limits, *, require_shutdown=False):
@@ -239,7 +255,9 @@ def report_values(results):
             reading = f"FAIL ({clamp['peak_a']:.3f} A peak)"
         elif clamp.get("limit_a") is not None:
             reading = f"FAIL ({clamp['limit_a']:.3f} A)"
-    return [value("short", "shutdown"), value("short", "recovery_s"), reading,
+    short = results.get("short") or {}
+    recovery = "Interrupted" if short.get("interrupted") else value("short", "recovery_s")
+    return [value("short", "shutdown"), recovery, reading,
             value("voltage", "peak_v"), value("cutoff", "cutoff_v")]
 
 

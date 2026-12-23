@@ -210,6 +210,18 @@ class CanRecipe(Recipe):
 class StationLoad(MaynuoPdiLoad):
     required = (55, 59, 3100)
 
+    def __init__(self, load, *args, short_controller=None, **kwargs):
+        super().__init__(load, *args, **kwargs)
+        self.short_controller = short_controller
+
+    def _sample(self, reading):
+        from dataclasses import replace
+        from .short_trace import SHORT_MODE
+        sample = super()._sample(reading)
+        if (reading.model_code, reading.firmware_code, reading.mode_code) == (140, 42, SHORT_MODE):
+            return replace(sample, mode="SHORT")
+        return sample
+
     @classmethod
     def for_port(cls, port, **kw):
         return cls(maynuo.MaynuoLoad(maynuo.SerialSettings(port=port), 59, 56, 3100), **kw)
@@ -372,6 +384,9 @@ class CanInspection(PdiService):
                      ("identity_s", "soc_s", "point1_s", "point2_s", "restart_s",
                       "short_s", "recovery_s", "zero_a", "clamp_min", "clamp_max", "max_voltage", "cutoff_low", "cutoff_high"))
         header.extend(label for label, _ in extra)
+        short_metrics = ("short_s", "zero_delay_s", "minimum_a", "interrupted", "reason")
+        header.extend(["Short duration s", "Time to zero s", "Minimum short current A",
+                       "Recovery interrupted", "Short review reason"])
         header.extend(COLUMNS)
         report = [header]
         for a in exports.latest_per_serial(rows):
@@ -394,6 +409,7 @@ class CanInspection(PdiService):
                         can.get("pause_elapsed_s"), can.get("last_frame_s"), can.get("timeout_v"), can.get("timeout_verified"),
                         can.get("restart_v"), can.get("restart_verified"), can.get("stop_count"),
                         can.get("final_v"), can.get("output_low")])
+            short = (d.get("protection") or {}).get("short") or {}
             report.append(row + [m.get("peak_a"), m.get("max_power_w"), d.get("off_verified"), d.get("local_verified"),
                                  " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"],
                                  " / ".join(str(r[k]) for k in ("down1","down2","down3","down4")
@@ -405,5 +421,6 @@ class CanInspection(PdiService):
                                  can.get("peak_v"), can.get("load_peak_v"),
                                  *((m.get(k) or {}).get(field) for k in ("v53", "v55")
                                    for field in ("ac_min_v", "ac_max_v"))]
-                          + [r.get(k) for _, k in extra] + report_values(d.get("protection") or {}))
+                          + [r.get(k) for _, k in extra] + [short.get(k) for k in short_metrics]
+                          + report_values(d.get("protection") or {}))
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

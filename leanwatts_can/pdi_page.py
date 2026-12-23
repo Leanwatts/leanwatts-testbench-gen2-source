@@ -7,6 +7,7 @@ worker thread; this page only shows state. Construction opens nothing.
 from __future__ import annotations
 
 from pathlib import Path
+import csv
 import math
 import re
 from datetime import datetime
@@ -143,13 +144,17 @@ class RecipeDialog(QDialog):
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
-                    filename, _ = QFileDialog.getOpenFileName(self, "Recorded AFT observations", "", "AFT JSON (*.json)")
+                    filename, _ = QFileDialog.getOpenFileName(self, "Recorded AFT observations", "", "Maynuo CSV or AFT JSON (*.csv *.json)")
                     if not filename:
                         return
                     from .pdi.protection import review_capture
                     try:
-                        message = review_capture(filename)
-                    except (ValueError, OSError, OverflowError, RecursionError) as exc:
+                        if Path(filename).suffix.lower() == ".csv":
+                            from .pdi.short_trace import review_maynuo
+                            message = review_maynuo(filename, service.recipe())
+                        else:
+                            message = review_capture(filename)
+                    except (ValueError, OSError, OverflowError, RecursionError, csv.Error) as exc:
                         message = f"Capture could not be evaluated. {exc}"
                     box = QMessageBox(self)
                     box.setWindowTitle("Offline AFT review")

@@ -309,6 +309,9 @@ class StationCycle(PdiCycle):
         self.out.station = self.worker.rx.info
         self.on_aft = None
         self.on_dc = None
+        if hasattr(self.load, "short_controller") and not hasattr(self.load, "aft_driver"):
+            from .short_station import ShortStation
+            self.load.aft_driver = ShortStation(self, self.load.short_controller)
 
     def aft(self, key, state="RUNNING", value=""):
         steps = self.out.station.setdefault("aft_steps", {})
@@ -389,6 +392,7 @@ class StationCycle(PdiCycle):
     def _read(self):
         self.guard()
         sample = super()._read()
+        self.check(sample.mode != "SHORT", "Unexpected Maynuo Short outside the protection phase")
         self.out.station["load_peak_v"] = max(sample.v, self.out.station.get("load_peak_v", 0))
         self.check(0 <= sample.v < self.r.trip_v and -.05 <= sample.i <= self.max_a
                    and sample.v * sample.i <= self.r.max_w, "Load outside station limits")

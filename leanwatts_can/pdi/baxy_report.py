@@ -160,6 +160,13 @@ table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first
         # Historical basic runs cannot pass the extended protection qualification.
         evidence = d.get("protection") or {}
         protection = [num(x, 3) if _fin(x) else x for x in report_values(evidence)]
+        short = evidence.get("short") or {}
+        if _fin(short.get("short_s")):
+            notes.append(f"Short {short['short_s']:.2f} s")
+        if _fin(short.get("zero_delay_s")):
+            notes.append(f"Zero current after {short['zero_delay_s']:.2f} s")
+        if short.get("reason"):
+            notes.append(str(short["reason"]))
         if result == "INCOMPLETE":
             notes.append("Protection qualification pending")
         elif result == "FAIL" and a.get("result") == "PASS":
