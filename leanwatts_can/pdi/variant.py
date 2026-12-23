@@ -6,6 +6,8 @@ import json
 from . import exports
 from .. import maynuo
 from ..can_monitor import MonitorClient
+from .summary import paired_estimate, point_estimate
+from .protection import COLUMNS, ORDER, report_values
 from .station import Profile, StationCycle, verify_station_driver
 from .grading import Verdict
 from .load import MaynuoPdiLoad
@@ -34,15 +36,16 @@ STEPS = (
         ("soc1", "First display (%)", 25, 0, 100, 1),
         ("soc2", "Second display (%)", 75, 0, 100, 1),
     )),
-    ("4  Load + EIC", "Apply the confirmed current. Average five stable readings at each point with paired EIC power, PF "
-     "and efficiency for reference only. Maximum command 55 A.", (
-        ("current", "Requested current (A)", 10, 1, 55, 0.1),
+    ("4  Load + EIC", "Verify both setpoints. Average five stable readings at each point with paired EIC power, PF "
+     "and estimated efficiency at assumed PF 1.00. Maximum command 55 A.", (
+        ("cv1", "Setpoint 1 voltage (V)", 52, 50, 55, 0.1),
+        ("current", "Setpoint 1 current (A)", 10, 1, 55, 0.1),
+        ("cv2", "Setpoint 2 voltage (V)", 54, 51, 57, 0.1),
+        ("current2", "Setpoint 2 current (A)", 0, 0, 55, 0.1),
         ("minimum", "Minimum stable current (A)", 8, 0.1, 55, 0.1),
         ("maximum", "Maximum measured current (A)", 12, 1, 56, 0.1),
         ("max_w", "Maximum DC power (W)", 710, 50, 3100, 1),
         ("current_tolerance", "Current tolerance (+/- A)", 2, 0.1, 5, 0.1),
-        ("cv1", "First CV (V)", 52, 50, 55, 0.1),
-        ("cv2", "Second CV (V)", 54, 51, 55.5, 0.1),
     )),
     ("5  Unload", "Keep CV active. Verify each lower CAN current before load OFF. Steps at or above the request are skipped.", (
         ("down1", "First reduction (A)", 40, 8, 50, 1),
@@ -69,6 +72,7 @@ class CanRecipe(Recipe):
     current_tolerance: float = 2
     peak_min: float = 7.999999
     current: float = 10
+    current2: float = 0  # Older recipes use one current at both voltages.
     request_v: float = 58.4
     minimum: float = 8
     maximum: float = 12
@@ -86,6 +90,15 @@ class CanRecipe(Recipe):
     firmware: int = EXPECTED_FIRMWARE
     index: int = 0
     adapter: str = "waveshare"
+
+    @property
+    def second_current(self):
+        return self.current2 or self.current
+
+    @property
+    def setpoints(self):
+        return (f"Setpoint 1  {self.cv1:g} V, {self.current:g} A   /   "
+                f"Setpoint 2  {self.cv2:g} V, {self.second_current:g} A")
 
     def to_dict(self):
         return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, **{k: getattr(self, k) for k, *_ in FIELDS}}
@@ -110,11 +123,13 @@ class CanRecipe(Recipe):
         r = cls(**values, peak_min=values["minimum"] - 0.000001)
         if not 50 <= r.cv1 < r.cv2 < r.request_v < r.trip_v <= 59:
             raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
-        if not 0 < r.minimum <= r.current <= r.maximum <= 56:
+        if not max(1, r.minimum) <= r.second_current <= r.current <= r.maximum <= 56:
             raise ValueError("Set the approved minimum and maximum around the requested current.")
         if not r.down1 > r.down2 > r.down3 > r.down4:
             raise ValueError("Set strictly decreasing unload currents.")
-        if r.cv2 * r.current > r.max_w:
+        if r.cv2 > 55.5 and r.second_current > 50:
+            raise ValueError("Limit the second setpoint to 50 A above 55.5 V.")
+        if max(r.cv1 * r.current, r.cv2 * r.second_current) > r.max_w:
             raise ValueError("The requested load exceeds the DC power limit.")
         if r.soc1 == r.soc2:
             raise ValueError("Use two different SOC values to check the display.")
@@ -132,6 +147,9 @@ class StationLoad(MaynuoPdiLoad):
 class CanInspection(PdiService):
     variant = "baxy"
     fields = FIELDS
+    qualification_order = ORDER
+    operating_preset = dict(cv1=53, current=55, cv2=57, current2=50, minimum=48, maximum=56,
+                            request_v=58.4, trip_v=59, max_w=3100, voltage_tolerance=1, current_tolerance=2)
     sections = tuple((title, tuple(f[0] for f in fields)) for title, _, fields in STEPS)
     instructions = tuple(note for _, note, _ in STEPS)
     required_limits = ()
@@ -185,15 +203,16 @@ class CanInspection(PdiService):
         det["endpoint"] = "CAN STOP" if info.get("stopped") else "UNVERIFIED"
         det["cutoff_source"] = None
         meas["max_power_w"] = max((q["power"] for q in outcome.rows if q.get("on") and q.get("power") is not None), default=None)
-        warnings = []
-        for point, key in enumerate(("53", "55"), 1):
-            samples = [q for q in outcome.rows if q.get("stable") and q.get("point") == point]
-            if any(q.get("eff") is None for q in samples):
-                warnings.append(f"Point {point} EIC data incomplete or inconsistent. Reference only.")
-                if meas.get("v"+key):
-                    meas["v"+key]["pf"] = None
-                if point == 2:
-                    meas["efficiency_pct"] = None
+        det["assumed_pf"] = 1.0
+        for n, key in enumerate(("53", "55"), 1):
+            point = meas.get("v" + key) or {}
+            if point:
+                point.update(paired_estimate([q for q in outcome.rows if q.get("stable") and q.get("point") == n]))
+            watts, eff = point_estimate(point)
+            det["estimated_input_w" + key] = watts
+            det["estimated_eff_pct" + key] = eff
+        meas["efficiency_pct"] = det["estimated_eff_pct55"]
+        meas["efficiency_validated"] = False
         reasons = [outcome.why] if outcome.why else []
         if not (outcome.off and outcome.local and info.get("stopped") and info.get("output_low")):
             reasons.append("Check charger stop, load OFF and local control")
@@ -209,7 +228,7 @@ class CanInspection(PdiService):
                 if len(samples) != 5:
                     reasons.append(f"Point {point} requires five stable DC readings")
         if outcome.status != "complete" or reasons:
-            return Verdict("SIMULATION" if simulation else "REVIEW", reasons, warnings)
+            return Verdict("SIMULATION" if simulation else "REVIEW", reasons)
         if outcome.ocv is None or abs(outcome.ocv - recipe.request_v) > recipe.voltage_tolerance:
             reasons.append("Open-circuit voltage outside tolerance")
         for n, k in enumerate(("i53", "i55"), 1):
@@ -217,11 +236,12 @@ class CanInspection(PdiService):
             measured = (meas.get("v" + k[1:]) or {}).get("v")
             if measured is None or abs(measured - target) > recipe.voltage_tolerance:
                 reasons.append(f"Point {n} voltage outside tolerance")
-            if target <= 54 and det.get(k) is not None and abs(det[k] - recipe.current) > recipe.current_tolerance:
+            amps = recipe.current if n == 1 else recipe.second_current
+            if det.get(k) is not None and abs(det[k] - amps) > recipe.current_tolerance:
                 reasons.append(f"Point {n} current outside tolerance")
             if det.get(k) is None or not recipe.minimum <= det[k] <= recipe.maximum:
                 reasons.append(f"Point {n} outside current limits")
-        return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons, warnings)
+        return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons)
 
     def save_recipe(self, values):
         recipe = CanRecipe.parse({**self.recipe().to_dict(), **values})
@@ -237,24 +257,30 @@ class CanInspection(PdiService):
     def report_basename(self, session_id):
         return "LW_PDI_BAXY_4855_" + super().report_basename(session_id)
 
-    def export_summary(self, session_id, dest):
+    def export_summary(self, session_id, dest, lead="", **inspection):
         from .baxy_report import render
         session, rows, by_id = self._scope_data(session_id)
-        Path(dest).write_text(render(session, exports.latest_per_serial(rows), by_id), encoding="utf-8")
+        batch = exports.latest_per_serial(rows)
+        Path(dest).write_text(render(session, batch, by_id, lead, self.station, **inspection), encoding="utf-8")
 
     def export_full_csv(self, session_id, dest):
         session, rows, by_id = self._scope_data(session_id)
-        header = ["Variant", "Work order", "Session", "Session date and time", "OEM serial", "Operator", "Attempt", "Retest", "Finished UTC",
+        header = ["Variant", "Work order number", "Session", "Session date and time", "Final barcode serial number", "Operator", "Attempt", "Retest", "Finished UTC",
                   "Result", "Expected firmware", "Read firmware", "Charger IDs", "Read serial", "CAN verified",
                   "CAN stopped", "Charger temperature C", "Requested A", "BMS limit V", "Min A", "Max A", "OCV V"]
         for n in (1, 2):
-            header.extend(f"Point {n} {field}" for field in ("Target V", "DC V", "DC A", "DC W", "AC V", "AC A", "AC W", "Hz", "PF", "Efficiency %"))
+            header.extend(f"Point {n} {field}" for field in ("Target V", "DC V", "DC A", "DC W", "AC V", "AC A", "AC W", "Hz", "PF", "Estimated efficiency % (PF 1)"))
         header.extend(["Adapter", "Voltage trip V", "Power limit W", "Voltage tolerance V", "Current tolerance A",
                        "SOC 1 %", "SOC 2 %", "SOC echoes %", "LCD confirmed", "Pause setting s", "Pause measured s",
                        "Last charger frame s", "Timeout V", "Timeout verified", "Restart V", "Restart verified",
                        "STOP transmissions", "Final V", "Output low"])
         header.extend(["Peak A", "Peak W", "Load off", "Local control", "Reasons", "Warnings", "Attempt ID"])
-        header.extend(["Unload targets A", "Verified unload A", "EIC quality notes"])
+        header.extend(["Unload targets A", "Verified unload A", "EIC quality notes",
+                       "Point 1 analyzer PF", "Point 2 analyzer PF", "Assumed PF",
+                       "Point 1 estimated input W", "Point 2 estimated input W"])
+        header.extend(["Setpoint 1 A", "Setpoint 2 A", "Peak CAN V", "Peak load V"])
+        header.extend(["Point 1 AC min V", "Point 1 AC max V", "Point 2 AC min V", "Point 2 AC max V"])
+        header.extend(COLUMNS)
         report = [header]
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
@@ -269,7 +295,7 @@ class CanInspection(PdiService):
                 pt = m.get("v" + suffix) or {}
                 dc, ac = d.get("w" + suffix), d.get("ac_w" + suffix)
                 row.extend([r.get(f"cv{n}"), pt.get("v"), pt.get("a"), dc, pt.get("ac_v"), pt.get("ac_a"), ac,
-                            d.get("hz" + suffix), pt.get("pf"), 100 * dc / abs(ac) if ac and dc is not None and pt.get("pf") else None])
+                            d.get("hz" + suffix), pt.get("pf"), point_estimate(pt)[1]])
             row.extend([r.get("adapter"), r.get("trip_v"), r.get("max_w"), r.get("voltage_tolerance"),
                         r.get("current_tolerance"), r.get("soc1"), r.get("soc2"),
                         " / ".join(map(str, can.get("soc_echoes", []))), can.get("lcd_confirmed"), r.get("pause_s"),
@@ -279,7 +305,13 @@ class CanInspection(PdiService):
             report.append(row + [m.get("peak_a"), m.get("max_power_w"), d.get("off_verified"), d.get("local_verified"),
                                  " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"],
                                  " / ".join(str(r[k]) for k in ("down1","down2","down3","down4")
-                                            if k in r and r[k] < r.get("current", 0)),
+                                            if k in r and r[k] < (r.get("current2") or r.get("current", 0))),
                                  " / ".join(str(x["measured"]) for x in can.get("unload", [])),
-                                 " | ".join(can.get("eic_notes", []))])
+                                 " | ".join(can.get("eic_notes", [])), d.get("analyzer_pf53"), d.get("analyzer_pf55"),
+                                 1.0, point_estimate(m.get("v53") or {})[0], point_estimate(m.get("v55") or {})[0],
+                                 r.get("current"), r.get("current2") or r.get("current"),
+                                 can.get("peak_v"), can.get("load_peak_v"),
+                                 *((m.get(k) or {}).get(field) for k in ("v53", "v55")
+                                   for field in ("ac_min_v", "ac_max_v"))]
+                          + report_values(d.get("protection") or {}))
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

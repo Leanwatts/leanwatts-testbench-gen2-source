@@ -280,10 +280,10 @@ class PdiCycle:
 
     # ---------------------------------------------------------- CV windows
     @staticmethod
-    def cv_window(samples, t, v, maximum=25.5):
+    def cv_window(samples, t, v, maximum=25.5, voltage_band=0.5):
         t["stable"] = False
         prev = samples[-1]["t"] if samples else None
-        if not (t["flags"] == 0 and abs(t["v"] - v) <= 0.5 and 0 < t["i"] <= maximum):
+        if not (t["flags"] == 0 and abs(t["v"] - v) <= voltage_band and 0 < t["i"] <= maximum):
             samples.clear()
             return {"ok": False}
         if samples and (t["t"] <= prev or t["t"] - prev > 2.5):

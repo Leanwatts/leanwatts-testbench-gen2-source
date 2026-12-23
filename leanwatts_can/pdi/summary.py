@@ -24,6 +24,41 @@ def power_factor(volts, amps, watts):
     return abs(watts) / va if _fin(va) and va > 0 and abs(watts) <= va else None
 
 
+def unity_estimate(ac_v, ac_a, dc_v, dc_a):
+    """BAXY uses the product of the stable means, with assumed single-phase PF 1."""
+    if not all(_fin(x) and x > 0 for x in (ac_v, ac_a)):
+        return None, None
+    watts = ac_v * ac_a
+    if not _fin(watts) or watts <= 0:
+        return None, None
+    if not all(_fin(x) and x >= 0 for x in (dc_v, dc_a)):
+        return watts, None
+    efficiency = 100 * dc_v * dc_a / watts
+    return watts, efficiency if _fin(efficiency) else None
+
+
+def paired_estimate(rows):
+    """BAXY only. Pair volts and amps before averaging to account for changes in line voltage."""
+    if len(rows) != 5:
+        return {}
+    pairs = [unity_estimate(*(q.get(k) for k in ("ac", "amps", "v", "i"))) for q in rows]
+    if any(w is None or eff is None for w, eff in pairs):
+        return {"paired_ac_w": None, "paired_dc_w": None}
+    return {"paired_ac_w": sum(w for w, _ in pairs) / len(rows),
+            "paired_dc_w": sum(q["v"] * q["i"] for q in rows) / len(rows),
+            "ac_min_v": min(q["ac"] for q in rows), "ac_max_v": max(q["ac"] for q in rows)}
+
+
+def point_estimate(point):
+    if "paired_ac_w" in point:
+        ac, dc = point["paired_ac_w"], point.get("paired_dc_w")
+        if _fin(ac) and ac > 0 and _fin(dc) and dc >= 0:
+            return ac, 100 * dc / ac
+        return None, None
+    # Historical runs stored means only.
+    return unity_estimate(*(point.get(k) for k in ("ac_v", "ac_a", "v", "a")))
+
+
 def _stable_pf(samples):
     if any(power_factor(t.get("ac"), t.get("amps"), t.get("input")) is None for t in samples):
         return None
