@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import eic as eic_mod
-from . import exports, serials as sr, wo_recipe
+from . import exports, report_files, serials as sr, wo_recipe
 from .cycle import PdiCycle, iso
 from .grading import grade
 from .load import LoadError
@@ -644,7 +644,8 @@ class PdiService:
         try:
             write(temp)
             try:
-                temp.replace(folder / name)
+                with report_files.replacing():
+                    temp.replace(folder / name)
             except OSError:
                 pending.parent.mkdir(parents=True, exist_ok=True)
                 temp.replace(pending)

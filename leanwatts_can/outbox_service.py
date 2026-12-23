@@ -37,6 +37,7 @@ def report_body(report, html, *, station, generated_at):
 
 
 class OutboxService(QObject):
+    batch = None                  # how many items one tick may send; None is every due one
     changed = Signal()
     retry_message = Signal(str)   # after an explicit Retry: why nothing was sent ('' when it went through)
     _finished = Signal(object)    # worker thread -> GUI thread
@@ -131,7 +132,7 @@ class OutboxService(QObject):
         if busy():
             summary["stopped"] = "busy"
             return summary
-        due = self.outbox.due_items(now)
+        due = self.outbox.due_items(now)[:self.batch]
         if not due:
             return summary
         try:
@@ -181,3 +182,61 @@ class PdiOutboxService(OutboxService):
 
     def _send(self, client, item, body, html):
         return client.post_pdi_result(body, client_result_id=item.client_report_id)
+
+
+class ArchiveOutboxService(OutboxService):
+    """Report files for the long-term archive. They are large, so nothing here runs on the GUI thread: each timer step
+    is one worker that queues one changed folder and sends one file. Whether the station is busy is asked on the GUI
+    thread before every step, so a test waits for at most the one file already on its way."""
+    batch = 1
+    REST_SECONDS = 60               # after a failed send
+    REST_NOT_DEPLOYED = 900         # Ops is older than the archive: do not upload megabytes only to be refused
+
+    def __init__(self, outbox, client_provider, archiver, **kwargs):
+        super().__init__(outbox, client_provider, **kwargs)
+        self.archiver = archiver
+        self._rest_until = None
+
+    def request(self, folder):
+        """A session ended: its folder is queued at the next step."""
+        self.archiver.request(folder)
+
+    def resume(self):
+        self._rest_until = None
+        super().resume()
+
+    def _on_timer(self):
+        if self._sending or self._busy_check():
+            return
+        self._sending = True
+        threading.Thread(target=self._work, name="report-archive", daemon=True).start()
+
+    def _send(self, client, item, body, html):
+        try:
+            return client.post_archive_file(body, client_file_id=item.client_report_id)
+        except DashboardError as exc:
+            self._rest_until = self._clock() + (self.REST_NOT_DEPLOYED if exc.kind == "not_deployed" else self.REST_SECONDS)
+            raise
+
+    def _work(self):
+        summary = {"sent": 0, "failed": 0, "dead": 0, "stopped": "error"}
+        try:
+            now = self._clock()
+            queued = self.archiver.step(now)
+            rest = self._rest_until is not None and 0 < self._rest_until - now <= self.REST_NOT_DEPLOYED
+            summary = dict(summary, stopped="rest") if rest else self.tick(now, busy=lambda: False)
+            summary["queued"] = queued
+        except Exception as exc:    # a full or locked disk: tried again at the next timer step
+            summary["error"] = type(exc).__name__
+        try:
+            self._finished.emit(summary)
+        except RuntimeError:
+            pass
+
+    def _on_finished(self, summary):
+        self._sending = False
+        moved = bool(summary["sent"] or summary["dead"] or summary.get("queued"))
+        if moved or summary["failed"]:
+            self.changed.emit()
+        if moved and self._timer.isActive():
+            QTimer.singleShot(0, self, self._on_timer)      # there may be more; the busy check comes first
