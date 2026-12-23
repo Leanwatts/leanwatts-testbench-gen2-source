@@ -42,6 +42,14 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.19
+- BAXY 16S: select and save 53 V, 55 A and 57 V, 50 A in Load + EIC.
+  Existing recipes remain unchanged. Check bench ratings and supervise validation.
+- AFT batch report with work order, final barcode, saved tolerances, and separate
+  efficiency estimates from paired AC samples at assumed PF 1.00.
+- Protection capture review is offline only. No live short or 60 A / 60 V commands.
+  The private station profile, driver, EIC, and electrical trips remain required.
+
 WHAT IS NEW IN 1.2.18
 - BAXY 16S verifies each current reduction before removing the load. Review the
   recipe before use. Maximum command 55 A, measured ceiling up to 56 A, trip 59 V.

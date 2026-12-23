@@ -676,7 +676,7 @@ class PdiService:
             base = self.report_basename(session_id)
             jobs = [(f"{base}_Full.csv", self.export_full_csv)]
             if self.variant == "baxy":
-                jobs.append((f"{base}_Summary.html", self.export_summary))
+                jobs.append((f"{base}_AFT.html", self.export_summary))
             if self.store.session(session_id)["mode"] == "wo":
                 jobs.append((f"{base}_Range.csv", self.export_range_csv))
             if self.variant == "akasa":

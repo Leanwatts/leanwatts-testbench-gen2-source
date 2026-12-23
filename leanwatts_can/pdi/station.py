@@ -8,6 +8,7 @@ from time import monotonic
 
 from .cycle import PdiCycle, CycleAbort
 from .eic import EicError
+from .summary import firmware_label, unity_estimate
 from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
@@ -107,6 +108,7 @@ class Receiver:
                     raise CycleAbort("Unexpected stopped status")
                 self.status_time = now
                 self.info.update(dc_v=v, dc_a=a, flags=flags)
+                self.info["peak_v"] = max(v, self.info.get("peak_v", 0))
                 fault_mask = p.fault & ~0x10 if paused else p.fault
                 if (flags & fault_mask or v >= self.r.trip_v
                         or a > min(self.r.maximum, self.limit) or v*a > self.r.max_w):
@@ -353,6 +355,7 @@ class StationCycle(PdiCycle):
     def _read(self):
         self.guard()
         sample = super()._read()
+        self.out.station["load_peak_v"] = max(sample.v, self.out.station.get("load_peak_v", 0))
         self.check(0 <= sample.v < self.r.trip_v and -.05 <= sample.i <= self.max_a
                    and sample.v * sample.i <= self.r.max_w, "Load outside station limits")
         return sample
@@ -376,7 +379,7 @@ class StationCycle(PdiCycle):
                        and abs(sample.cv_set - self.first_v)<.005, "Load changed during identification")
             self.stop.wait(.05)
         self.guard()
-        self.log(f"CAN verified. Firmware {w.rx.info['firmware']}, OEM {w.rx.serial}")
+        self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, OEM {w.rx.serial}")
         super().collect_ocv()
         self.guard()
         if w.rx.p.soc_id is not None:
@@ -409,8 +412,8 @@ class StationCycle(PdiCycle):
             if w.rx.p.soc_id is not None:
                 r = self.r
                 self.check(self.explicit_prompt and self.on_prompt(
-                    "station_current", f"Confirm the independent stop and bench ratings for {r.current:g} A "
-                    f"at {r.cv1:g} V then {r.cv2:g} V. Limits {r.trip_v:g} V, {r.maximum:g} A, {r.max_w:g} W. "
+                    "station_current", f"Confirm the independent stop and bench ratings for {r.setpoints}. "
+                    f"Limits {r.trip_v:g} V, {r.maximum:g} A, {r.max_w:g} W. "
                     f"Watch for {r.soc1}% then {r.soc2}% SOC. The load stays OFF during the timeout and restart."),
                     "Test was not authorized")
             super()._sequence()
@@ -431,47 +434,65 @@ class StationCycle(PdiCycle):
                 if w.attempted and w.rx.p.soc_id is None:
                     self.on_phase("cutoff", "done")
 
+    def cv_window(self, samples, t, v, maximum):
+        # Keep all instantaneous trips and five-sample stability checks independent of AC variation.
+        return super().cv_window(samples, t, v, maximum, self.r.voltage_tolerance)
+
     def _pair_eic(self, m):
         # Initial identification and AC supply interlocks remain mandatory.
         try:
             super()._pair_eic(m)
+            # Preserve signed analyzer watts and PF verbatim for diagnostics.
+            m["estimated_input_w"], m["eff"] = unity_estimate(m["ac"], m["amps"], m["v"], m["i"])
+            m["assumed_pf"] = 1.0
+            m["note"] = ""
         except (EicError, OSError) as exc:
-            m.update(eff=None, note=f"EIC read error: {exc}")
+            m.update(eff=None, note=f"EIC reading unavailable: {exc}")
         if m.get("note"):
             notes = self.out.station.setdefault("eic_notes", [])
             note = m["step"] + " / " + m["note"]
             if note not in notes:
                 notes.append(note)
-                self.log(note)
+
+    def _settle_current(self, target, cv, step):
+        w, r = self.worker, self.r
+        self.guard()
+        self.log(f"Reducing CAN to {target:g} A at CV {cv:g} V")
+        w.target = target
+        deadline = monotonic() + r.down_s
+        good = 0
+        while True:
+            self.guard()
+            self.check(monotonic() < deadline, f"{step} did not settle at {target:g} A")
+            sent = w.sent_target
+            m = self.measure(f"{step} {target:g} A")
+            self.check(m["on"] and m["remote"] and m["mode"] == "CV" and not m["flags"]
+                       and abs(m["cv"] - cv) < .005 and abs(m["v"] - cv) <= r.voltage_tolerance,
+                       "Load changed during current reduction")
+            if sent and sent[0] == target and w.rx.status_time > sent[1]:
+                band = min(2, r.current_tolerance)
+                can_a = w.rx.info["dc_a"]
+                settled = abs(m["i"] - target) <= band and abs(can_a - target) <= band
+                good = good + 1 if settled else 0
+                if good >= 2 and monotonic() < deadline:
+                    self.check(max(can_a, m["i"]) * self.second_v <= r.max_w,
+                               "Current too high for second voltage")
+                    return dict(target=target, measured=round(m["i"], 3), can_a=can_a, cv=cv)
+            self.stop.wait(.1)
+
+    def _transition55(self):
+        if self.r.second_current != self.r.current:
+            self.out.station["transition"] = self._settle_current(
+                self.r.second_current, self.first_v, "Setpoint 2")
+        self.guard()
+        super()._transition55()
 
     def _reduce_current(self):
-        w, r = self.worker, self.r
+        r = self.r
         history = self.out.station["unload"] = []
         for target in (r.down1, r.down2, r.down3, r.down4):
-            if target >= r.current:
-                continue
-            self.guard()
-            self.log(f"Reducing CAN to {target:g} A at CV {self.second_v:g} V")
-            w.target = target
-            deadline = monotonic() + r.down_s
-            good = 0
-            while True:
-                self.guard()
-                self.check(monotonic() < deadline, f"Unload did not settle at {target:g} A")
-                sent = w.sent_target
-                if sent and sent[0] == target and w.rx.status_time > sent[1]:
-                    m = self.measure(f"Unload {target:g} A")
-                    self.check(m["on"] and m["remote"] and m["mode"] == "CV" and not m["flags"]
-                               and abs(m["cv"] - self.second_v) < .005
-                               and abs(m["v"] - self.second_v) <= r.voltage_tolerance,
-                               "Load changed during current reduction")
-                    band = min(2, r.current_tolerance)
-                    can_a = w.rx.info["dc_a"]
-                    good = good + 1 if abs(m["i"] - target) <= band and abs(can_a - target) <= band else 0
-                    if good >= 2 and monotonic() < deadline:
-                        history.append(dict(target=target, measured=round(m["i"], 3), can_a=can_a))
-                        break
-                self.stop.wait(.1)
+            if target < r.second_current:
+                history.append(self._settle_current(target, self.second_v, "Unload"))
         self.guard()
 
     def finish_points(self):

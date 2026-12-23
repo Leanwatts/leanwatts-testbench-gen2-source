@@ -32,6 +32,7 @@ from . import work_order_list as wol
 from .session_page import WorkOrderCombo, _FetchJob
 from .worklist import Worklist
 from .pdi import wo_recipe
+from .pdi.summary import firmware_label
 
 WORK_ORDER_TEXT = re.compile(r"WO-S[0-9]{5}", re.IGNORECASE)
 AUTO_LOAD_MS = 450  # wait for the operator to stop typing before asking Ops for the serials
@@ -133,6 +134,35 @@ class RecipeDialog(QDialog):
             self.import_button.clicked.connect(self._install_station)
             self.forms["index"].addRow(self.import_button)
             self._station_status()
+            if getattr(service, "qualification_order", None):
+                plan = QPushButton("AFT protection sequence (offline)")
+                def show_plan():
+                    steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
+                    QMessageBox.information(self, "AFT qualification plan",
+                                            steps + "\n\nThe extended checks are offline only. "
+                                            "The live station retains its approved command and trip limits.")
+                plan.clicked.connect(show_plan)
+                def review_trace():
+                    filename, _ = QFileDialog.getOpenFileName(self, "Recorded AFT observations", "", "AFT JSON (*.json)")
+                    if not filename:
+                        return
+                    from .pdi.protection import review_capture
+                    try:
+                        message = review_capture(filename)
+                    except (ValueError, OSError, OverflowError, RecursionError) as exc:
+                        message = f"Capture could not be evaluated. {exc}"
+                    box = QMessageBox(self)
+                    box.setWindowTitle("Offline AFT review")
+                    box.setTextFormat(Qt.TextFormat.PlainText)
+                    box.setText(message)
+                    box.exec()
+
+                review = QPushButton("Review recorded protection data…")
+                review.clicked.connect(review_trace)
+                actions = QHBoxLayout()
+                actions.addWidget(plan)
+                actions.addWidget(review)
+                body.addLayout(actions)
             self.power = caption()
             body.addWidget(self.power)
         self.spins = {}
@@ -145,10 +175,23 @@ class RecipeDialog(QDialog):
                 spin.setSpecialValueText("Set before testing")
             spin.setValue(float(current.get(key, default)))
             spin.setToolTip(f"{low} to {high}; default {default}")
+            if key == "firmware" and self.sections:
+                def show_firmware(value, field=spin):
+                    field.setSuffix("   /   " + firmware_label(int(value)))
+                spin.valueChanged.connect(show_firmware)
+                show_firmware(spin.value())
+                label = "Expected firmware byte (decimal)"
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
-            for key in ("cv1", "cv2", "current"):
+            self.spins["current2"].setSpecialValueText("Same as setpoint 1")
+            self.point_preset = QPushButton("Use setpoints    53 V, 55 A    /    57 V, 50 A")
+            def apply_preset():
+                for field, value in service.operating_preset.items():
+                    self.spins[field].setValue(value)
+            self.point_preset.clicked.connect(apply_preset)
+            self.forms["current"].addRow(self.point_preset)
+            for key in ("cv1", "cv2", "current", "current2"):
                 self.spins[key].valueChanged.connect(self._power_preview)
             self._power_preview()
             self.tabs.setCurrentIndex(0)
@@ -192,8 +235,10 @@ class RecipeDialog(QDialog):
 
     def _power_preview(self, *_):
         a = self.spins["current"].value()
-        watts = [self.spins[key].value() * a for key in ("cv1", "cv2")]
-        self.power.setText(f"DC load at {a:g} A  ·  Point 1  {watts[0]:,.0f} W  ·  Point 2  {watts[1]:,.0f} W")
+        b = self.spins["current2"].value() or a
+        v, u = (self.spins[k].value() for k in ("cv1", "cv2"))
+        self.power.setText(f"Setpoint 1  {v:g} V, {a:g} A  ({v*a:,.0f} W)   /   "
+                           f"Setpoint 2  {u:g} V, {b:g} A  ({u*b:,.0f} W)")
 
     def values(self):
         values = {key: (int(round(spin.value())) if key == "count" else round(spin.value(), 6))
@@ -290,6 +335,10 @@ class PdiRecipesPage(QWidget):
         for row, (key, label, default, low, high, _) in enumerate(fields):
             saved = values.get(key, default)
             display = "Set before testing" if key in getattr(service, "required_limits", ()) and not saved else f"{saved:g}"
+            if self.page.variant == "baxy" and key == "firmware":
+                display = firmware_label(saved)
+            if self.page.variant == "baxy" and key == "current2" and not saved:
+                display = "Same as setpoint 1"
             for column, value in enumerate((label, display, f"{low:g} – {high:g}")):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
@@ -434,7 +483,7 @@ class PdiReportsPage(QWidget):
         self.summary.setText(f"{kind}  ·  {item.get('tested', 0)} units  ·  {item.get('attempts', 0)} attempts")
         self.formats.addItem("LW PDI (.csv)" if self.page.variant == "baxy" else "Full results (.csv)", "full")
         if self.page.variant == "baxy":
-            self.formats.addItem("Printable inspection summary (.html)", "summary")
+            self.formats.addItem("Leanwatts AFT batch report (.html)", "summary")
         if self.page.variant == "akasa":
             self.formats.addItem("AKASA PDI (.xlsx)", "akasa")
         if item.get("mode") == "wo":
@@ -734,7 +783,7 @@ class PdiPage(QWidget):
         self.export_button = QPushButton("Export")
         self.export_menu = QMenu(self.export_button)
         self.akasa_action = self.export_menu.addAction("AKASA Excel...", self._export_akasa)
-        self.summary_action = self.export_menu.addAction("Printable inspection summary...", lambda: self._export_summary())
+        self.summary_action = self.export_menu.addAction("Leanwatts AFT batch report...", lambda: self._export_summary())
         self.summary_action.setVisible(self.variant == "baxy")
         self.export_menu.addAction("Full CSV...", lambda: self._export_full_csv())
         self.export_menu.addAction("Range CSV...", self._export_range_csv)
@@ -968,8 +1017,14 @@ class PdiPage(QWidget):
         self.inspection_heading.setText(self.variant_title)
         self.akasa_label.setVisible(not can)
         self.akasa_serial.setVisible(not can)
+        self.oem_label.setText("Final barcode serial number (required)" if can else "OEM serial (required)")
+        self.oem_serial.setPlaceholderText("Scan the exact charger barcode" if can else "WO-S00479-1-001")
         self.akasa_action.setVisible(not can)
         self.summary_action.setVisible(can)
+        for key, label, normal in (("pf", "Assumed PF", "Power factor"), ("ac_w", "Est. input", "Input power")):
+            self.reading_tiles[key].findChild(QLabel, "TileCaption").setText(label if can else normal)
+        self.efficiency_note.setText("Estimated efficiency uses paired AC readings at assumed PF 1.00"
+                                     if can else EFFICIENCY_NOTE)
         self.table.setColumnHidden(1, can)
         self.table.setColumnHidden(6, can)
         self.result_tiles["cutoff_v"].setVisible(not can)
@@ -995,7 +1050,7 @@ class PdiPage(QWidget):
         self._refresh_recipe_panel()
         self._apply_start_state()
         if self.variant == "baxy":
-            self.mode_note.setText("OEM serial required. LW PDI reports are saved locally for this variant.")
+            self.mode_note.setText("Final barcode required. The work order number and barcode are shown in the AFT report.")
             return
         self.mode_note.setText("Results are sent to the dashboard against the work order. The OEM serial is required for each unit."
                                if wo else "A separate history with no work order. Results stay on this station and are not sent to the dashboard.")
@@ -1131,9 +1186,8 @@ class PdiPage(QWidget):
         if self.variant == "baxy" and recipe is not None:
             self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
             self.can_note.setText(f"Maynuo + EIC + CAN   /   {recipe.request_v:g} V OCV   /   "
-                                  f"SOC {recipe.soc1}% then {recipe.soc2}%   /   {recipe.current:g} A at "
-                                  f"{recipe.cv1:g} and {recipe.cv2:g} V   /   {recipe.pause_s} s pause, restart and STOP")
-            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V", f"03  {recipe.cv2:g} V", "04  Unload / STOP")):
+                                  f"SOC {recipe.soc1}% then {recipe.soc2}%   /   {recipe.setpoints}   /   {recipe.pause_s} s pause, restart and STOP")
+            for key, title in zip(PHASES, ("01  CAN / OCV / SOC", f"02  {recipe.cv1:g} V, {recipe.current:g} A", f"03  {recipe.cv2:g} V, {recipe.second_current:g} A", "04  Unload / STOP")):
                 self.phase_tiles[key].title.setText(title)
         self.trace.set_recipe(recipe)
 
@@ -1692,7 +1746,7 @@ class PdiPage(QWidget):
                     item.setText(str(value or values[1] or "—"))
                     if self.variant == "baxy":
                         can = (row.get("details") or {}).get("can", {})
-                        item.setToolTip(f"OEM {value} · FW {can.get('firmware', '—')} · CAN {can.get('serial') or 'unverified'}")
+                        item.setToolTip(f"OEM {value} · FW {firmware_label(can.get('firmware'))} · CAN {can.get('serial') or 'unverified'}")
                     else:
                         item.setToolTip(f"OEM {value or '—'}\nAKASA {values[1] or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
                 self.table.setItem(index, column, item)
@@ -1903,7 +1957,11 @@ class PdiPage(QWidget):
         ac_v, ac_a = number("ac_v", "ac"), number("ac_a", "amps")
         watts = number("ac_w", "input", "watts")
         pf = power_factor(ac_v, ac_a, watts)  # absolute value
-        if pf is not None and ac_v is not None and ac_a is not None:
+        if self.variant == "baxy":
+            from .pdi.summary import unity_estimate
+            watts, _ = unity_estimate(ac_v, ac_a, volts, amps)
+            pf = 1.0 if watts is not None else None
+        elif pf is not None and ac_v is not None and ac_a is not None:
             watts = ac_v * ac_a * pf  # AC operating power = voltage x current x PF, always positive
         elif watts is not None:
             watts = abs(watts)
@@ -2031,7 +2089,7 @@ class PdiPage(QWidget):
             lines.append("Simulation: this run used fake instruments and is not a result.")
         if self.variant == "baxy":
             can = result.details.get("can", {})
-            lines.append(f"CAN · FW {can.get('firmware', '—')} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
+            lines.append(f"CAN · FW {firmware_label(can.get('firmware'))} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
             if can.get("soc_echoes"):
                 soc = " then ".join(f"{value}%" for value in can["soc_echoes"])
                 lines.append(f"SOC echo {soc}   /   LCD {'confirmed' if can.get('lcd_confirmed') else 'unconfirmed'}")
@@ -2145,8 +2203,44 @@ class PdiPage(QWidget):
                      lambda sid, path: self.controller.service.export_akasa_xlsx(sid, path, stamp), session_id)
 
     def _export_summary(self, *, session_id=None):
-        return self._export("Inspection summary", "Summary.html", "HTML report (*.html)",
-                            lambda sid, path: self.controller.service.export_summary(sid, path), session_id)
+        session_id = session_id or self._session_id()
+        if not session_id:
+            return
+        service = self.controller.service
+        session = service.store.session(session_id) or {}
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Leanwatts AFT batch report")
+        layout = QFormLayout(dialog)
+        fields = {}
+        for k, label in (("work_order", "Work order no."), ("customer", "Customer name"),
+                         ("lead", "Line lead"), ("inspector", "Customer PDI inspector")):
+            fields[k] = QLineEdit()
+            fields[k].setMaxLength(120)
+            layout.addRow(label, fields[k])
+        if session.get("work_order"):
+            fields["work_order"].setText(session["work_order"])
+            fields["work_order"].setReadOnly(True)
+        process = QComboBox()
+        process.addItems(["", "Physical", "Remote"])
+        layout.addRow("Inspection process", process)
+        date = QDateEdit()
+        date.setCalendarPopup(True)
+        date.setDisplayFormat("dd MMM yyyy")
+        date.setSpecialValueText("Unspecified")
+        date.setMinimumDate(QDate(2000, 1, 1))
+        date.setDate(date.minimumDate())
+        layout.addRow("Inspection date", date)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if not dialog.exec():
+            return
+        data = {k: field.text().strip() for k, field in fields.items()}
+        data["process"] = process.currentText()
+        data["inspection_date"] = date.date().toString("dd MMM yyyy") if date.date() != date.minimumDate() else ""
+        return self._export("Leanwatts AFT report", "AFT.html", "HTML report (*.html)",
+                            lambda sid, path: service.export_summary(sid, path, **data), session_id)
 
     def _export_full_csv(self, *, session_id=None):
         return self._export("Full CSV", "pdi_full.csv", "CSV (*.csv)",
