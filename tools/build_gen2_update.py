@@ -42,6 +42,16 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.21
+- BAXY short and recovery CAN timeout is editable from 1.5 to 5 s (default 5 s).
+  Short shutdown threshold is separately adjustable up to 1.00 A. Check recipe
+  step 5. Existing shutdown settings carry forward. Voltage cutoff is unchanged.
+- During intentional Short only, record CAN current peaks for diagnosis. The
+  Maynuo current trip and CAN voltage, power and fault checks stay active.
+  CV release starts early to allow for measured communication time. Keep the
+  independent stop available. Supervised hardware validation is pending.
+- Automatic and manual AFT batch reports use Excel (.xlsx).
+
 WHAT IS NEW IN 1.2.20
 - BAXY shows live DC before analyzer logging, step results and local completion times.
 - Recipe steps follow the test sequence. Each operating point has its own voltage

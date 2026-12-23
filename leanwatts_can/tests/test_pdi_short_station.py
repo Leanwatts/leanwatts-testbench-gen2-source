@@ -2,6 +2,7 @@
 import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 from types import SimpleNamespace as NS
 from unittest import TestCase
@@ -26,7 +27,8 @@ class TestShortStation(TestCase):
         load = StationLoad(Mock(), short_controller=self.controller)
         stop = Mock()
         stop.is_set.return_value = False
-        worker = NS(rx=NS(info={"verified": True}, was_running=True), sent_target=(55, 0), target=55)
+        worker = NS(rx=NS(info={"verified": True}, was_running=True, short_check=Event()),
+                    sent_target=(55, 0), target=55)
         self.cycle = NS(r=self.r, load=load, stop=stop, worker=worker, guard=Mock(),
                         out=NS(station={}), aft=Mock(), on_dc=Mock())
         load.aft_driver = ShortStation(self.cycle, self.controller)
@@ -37,7 +39,10 @@ class TestShortStation(TestCase):
         load.read = Mock(side_effect=iter(self.samples))
 
     def test_automatic_three_seconds_no_operator(self):
+        window = self.cycle.worker.rx.short_check
+        self.controller.start_short.side_effect = lambda deadline: window.is_set()
         protection_step(self.cycle, "short")
+        self.assertFalse(window.is_set())
         record = self.cycle.out.station["protection"]["short"]
         self.assertEqual((record["status"], record["short_s"], record["recovery_s"]), ("PASS", 3, 1))
         self.controller.arm.assert_called_once_with(3)
@@ -130,6 +135,7 @@ class TestShortStation(TestCase):
         with self.assertRaisesRegex(CycleAbort, "Stopped by the operator"):
             cycle.point_accepted(1, [{"v": 53, "i": 55}] * 5)
         self.assertEqual(self.commands(), [26, 2])
+        self.assertFalse(cycle.worker.rx.short_check.is_set())
         self.assertNotIn("point2", cycle.out.station["aft_steps"])
 
     def test_cv_ack_without_readback_cannot_advance(self):
@@ -171,6 +177,30 @@ class TestShortStation(TestCase):
             cycle.point_accepted(1, [{"v": 53, "i": 55}] * 5)
         self.assertTrue(cycle.worker.done.is_set())
         self.assertNotIn("point2", cycle.out.station["aft_steps"])
+
+    def test_load_current_limit_remains_active_during_short(self):
+        from dataclasses import replace
+        self.samples[5] = replace(self.samples[5], v=7.9, i=56.2)
+        with self.assertRaisesRegex(CycleAbort, "outside station limits"):
+            protection_step(self.cycle, "short")
+        self.assertFalse(self.cycle.worker.rx.short_check.is_set())
+        self.assertEqual(self.cycle.worker.rx.short_until, 0)
+        self.controller.request_release.assert_called()
+
+    def test_release_reserves_readback_time_and_rejects_too_short_window(self):
+        cycle = self.direct_cycle()
+        with cycle.load.aft_driver.phase("short", self.r, cycle.stop) as phase:
+            phase.read_time = .35
+            self.assertAlmostEqual(phase.release_delay(3), 2.6)
+            with self.assertRaisesRegex(CycleAbort, "too brief"):
+                phase.release_delay(.5)
+
+    def test_delayed_cv_readback_cannot_pass(self):
+        from dataclasses import replace
+        self.samples[8] = replace(self.samples[8], t=8.1)
+        with self.assertRaisesRegex(CycleAbort, "Short duration exceeded"):
+            protection_step(self.cycle, "short")
+        self.assertEqual(self.cycle.out.station["protection"]["short"]["status"], "FAIL")
 
     def test_mode_detection_is_model_specific(self):
         r = NS(mode="UNKNOWN", mode_code=0x3B1A, model_code=140, firmware_code=42,

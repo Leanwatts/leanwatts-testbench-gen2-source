@@ -22,6 +22,14 @@ In 1.2.20 the commissioned BAXY 16S station (Maynuo model 140, firmware 42) auto
 
 The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
+## Version 1.2.21
+
+In recipe step 5, set the CAN message timeout for Short and recovery (1.5–5 s, default 5 s) and the short shutdown threshold (0.01–1.00 A, default 0.05 A). Older recipes inherit their saved shutdown threshold. Step 8 controls voltage cutoff separately. Identification, baseline, other operating points and the deliberate CAN pause keep their previous timing.
+
+Only during the commanded short, charger CAN current is recorded as a peak for diagnosis. The CAN current trip resumes at release or the scheduled deadline, whichever comes first. The independent Maynuo current trip, CAN fault bits, voltage and power trips remain active. A reported STOP or a lost input still interrupts the test. Keep the independent stop available.
+
+The direct Maynuo timer reserves the longest measured baseline read plus 50 ms for release. A slow link can still interrupt a test. A delayed or missing CV readback cannot establish a pass. Verify under supervision. The AFT batch export now saves an Excel workbook with one latest attempt per serial. The full CSV and backups remain available.
+
 ## Recorded file format
 
 JSON, UTF-8, maximum 2 MB, one serial. The example below defines the structure only. All fields in an observation are required. Use actual readbacks, SI units and increasing timestamps in seconds. Missing phases remain untested.

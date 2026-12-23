@@ -53,11 +53,12 @@ class Limits:
     max_voltage: float | None = None
     cutoff_band: tuple | None = None
     clamp_band: tuple = (53, 55)
+    short_zero_a: float | None = None
 
     @classmethod
     def from_recipe(cls, r):
         return cls(r.zero_a, r.short_s, r.recovery_s, r.max_voltage, (r.cutoff_low, r.cutoff_high),
-                   (r.clamp_min, r.clamp_max))
+                   (r.clamp_min, r.clamp_max), r.short_zero_a)
 
 
 def _checked(samples):
@@ -114,7 +115,7 @@ def short_evidence(during, after, zero_a):
     result = {"minimum_a": min(abs(s.a) for s in during)}
     if after:
         result["short_s"] = after[0].t - during[0].t
-    if zero_a is not None and 0 < zero_a < 1:
+    if zero_a is not None and 0 < zero_a <= 1:
         first = next((s for s in during if s.input_on and abs(s.a) <= zero_a), None)
         if first is not None:
             result.update(zero_delay_s=first.t - during[0].t, shutdown="Observed")
@@ -131,7 +132,8 @@ def short_recovery(samples, limits):
     if [state for state, _ in sections] != [False, True, False]:
         raise ValueError("Expected one confirmed short and release")
     before, during, after = [group for _, group in sections]
-    result = dict(short_evidence(during, after, limits.zero_a), status="REVIEW")
+    threshold = limits.short_zero_a if limits.short_zero_a is not None else limits.zero_a
+    result = dict(short_evidence(during, after, threshold), status="REVIEW")
     if not _rated(before[-5:], 55):
         return dict(result, reason="Rated baseline missing")
     if not all(s.input_on for s in during + after):
@@ -139,12 +141,12 @@ def short_recovery(samples, limits):
     if not all(s.request_a == 55 and s.request_v == 58.4 for s in rows):
         return dict(result, interrupted=True, reason="CAN request changed during short or recovery")
     if any(x is None or not isfinite(x) or x <= 0 for x in
-           (limits.zero_a, limits.short_s, limits.recovery_s)) or limits.zero_a >= 1:
+           (threshold, limits.short_s, limits.recovery_s)) or threshold > 1:
         return result
     if result["short_s"] > limits.short_s:
         return dict(result, status="FAIL", reason="Short duration exceeded")
     if result.get("shutdown") != "Observed":
-        return dict(result, status="FAIL", reason="Zero current not observed")
+        return dict(result, status="FAIL", reason=f"Short current never reached {threshold:g} A or less")
     for i in range(len(after)-4):
         if _rated(after[i:i+5], 55):
             delay = after[i].t - after[0].t
@@ -290,7 +292,8 @@ def review_capture(path):
             if not (isinstance(v, list) and len(v) == 2 and all(numeric(x) for x in v)
                     and 0 < v[0] <= v[1] < 59):
                 raise ValueError("Invalid cutoff band")
-        elif not numeric(v) or v <= 0 or (k == "zero_a" and v >= 1) or (k == "max_voltage" and v >= 59):
+        elif (not numeric(v) or v <= 0 or (k == "zero_a" and v >= 1)
+              or (k == "short_zero_a" and v > 1) or (k == "max_voltage" and v >= 59)):
             raise ValueError("Invalid capture limit")
     phases = {}
     flags = ("short_active", "stopped", "input_on", "valid")

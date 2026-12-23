@@ -54,7 +54,8 @@ STEPS = (
      "Maynuo returns to CV on a PC command. The 60 A check requires a compatible bridge.", (
         ("short_s", "Maximum short duration (s)", 3, 0.1, 3, 0.1),
         ("recovery_s", "Maximum recovery time (s)", 6, 0.1, 30, 0.1),
-        ("zero_a", "Zero threshold for short and cutoff (A)", 0.05, 0.01, 0.5, 0.01),
+        ("short_can_s", "Short and recovery CAN timeout (s)", 5, 1.5, 5, 0.1),
+        ("short_zero_a", "Short shutdown threshold (A)", 0.05, 0.01, 1, 0.01),
         ("clamp_min", "Minimum limited output (A)", 53, 53, 55, 0.1),
         ("clamp_max", "Maximum limited output (A)", 55, 53, 55, 0.1),
     )),
@@ -77,6 +78,7 @@ STEPS = (
     )),
     ("8  Voltage + cutoff", "Verify shutdown at 60 V request and CV, then sweep CV from 58.3 V in 0.1 V steps. "
      "Require five stable readings below the zero threshold. The station voltage trip always applies.", (
+        ("zero_a", "Voltage and cutoff zero threshold (A)", 0.05, 0.01, 0.5, 0.01),
         ("max_voltage", "Maximum regulated voltage (V)", 58.6, 58.3, 58.9, 0.1),
         ("cutoff_low", "Minimum cutoff voltage (V)", 58.3, 58.0, 58.8, 0.1),
         ("cutoff_high", "Maximum cutoff voltage (V)", 58.6, 58.3, 58.9, 0.1),
@@ -124,6 +126,8 @@ class CanRecipe(Recipe):
     point2_s: int = 120
     restart_s: int = 15
     short_s: float = 3
+    short_can_s: float = 5
+    short_zero_a: float = 0.05
     recovery_s: float = 6
     zero_a: float = 0.05
     max_voltage: float = 58.6
@@ -166,6 +170,9 @@ class CanRecipe(Recipe):
         adapter = data.get("adapter", "zlg" if legacy else "waveshare")
         if adapter not in ("zlg", "waveshare"):
             raise ValueError("Select a supported CAN adapter.")
+        # Older recipes had one shutdown threshold for both short and cutoff.
+        if "short_zero_a" not in data and "zero_a" in data:
+            data = dict(data, short_zero_a=data["zero_a"])
         values = {"adapter": adapter}
         for k, label, default, lo, hi, step in FIELDS:
             x = data.get(k, default)
@@ -356,10 +363,10 @@ class CanInspection(PdiService):
         return "LW_PDI_BAXY_4855_" + super().report_basename(session_id)
 
     def export_summary(self, session_id, dest, lead="", **inspection):
-        from .baxy_report import render
+        from .baxy_report import workbook
         session, rows, by_id = self._scope_data(session_id)
         batch = exports.latest_per_serial(rows)
-        Path(dest).write_text(render(session, batch, by_id, lead, self.station, **inspection), encoding="utf-8")
+        Path(dest).write_bytes(workbook(session, batch, by_id, lead, self.station, **inspection))
 
     def export_full_csv(self, session_id, dest):
         session, rows, by_id = self._scope_data(session_id)
@@ -388,6 +395,7 @@ class CanInspection(PdiService):
         header.extend(["Short duration s", "Time to zero s", "Minimum short current A",
                        "Recovery interrupted", "Short review reason"])
         header.extend(COLUMNS)
+        header.extend(["Short CAN timeout s", "Short shutdown threshold A", "Short CAN peak A"])
         report = [header]
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
@@ -422,5 +430,6 @@ class CanInspection(PdiService):
                                  *((m.get(k) or {}).get(field) for k in ("v53", "v55")
                                    for field in ("ac_min_v", "ac_max_v"))]
                           + [r.get(k) for _, k in extra] + [short.get(k) for k in short_metrics]
-                          + report_values(d.get("protection") or {}))
+                          + report_values(d.get("protection") or {})
+                          + [r.get("short_can_s"), r.get("short_zero_a", r.get("zero_a")), can.get("short_can_peak_a")])
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

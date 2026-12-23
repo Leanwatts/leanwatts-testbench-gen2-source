@@ -75,7 +75,7 @@ def review_maynuo(path, r):
     rows = read_csv(path)
     parts = [(k, list(g)) for k, g in groupby(rows, lambda x: x.short_active)]
     lines = ["Maynuo recording  /  Observations only", "No CAN data or automatic AFT verdict.",
-             f"Reference limits   {r.short_s:g} s short, {r.recovery_s:g} s recovery, {r.zero_a:g} A zero threshold"]
+             f"Reference limits   {r.short_s:g} s short, {r.recovery_s:g} s recovery, {r.short_zero_a:g} A shutdown threshold"]
     if any(q.v >= r.trip_v or q.v < 0 or q.a > r.maximum or q.a < -.05 or q.a*q.v > r.max_w for q in rows):
         lines.append("Recording exceeds the selected recipe limits.")
     number = 0
@@ -85,21 +85,21 @@ def review_maynuo(path, r):
         number += 1
         before = parts[i-1][1] if i else []
         after = parts[i+1][1] if i+1 < len(parts) else []
-        measured = short_evidence(during, after, r.zero_a)
+        measured = short_evidence(during, after, r.short_zero_a)
         lines.append(f"\nShort {number} at {during[0].t:.3f} s")
         if before:
             base = before[-1]
             lines.append(f"Before short   CV {base.cv:g} V, measured {base.v:.3f} V / {base.a:.3f} A")
         if "zero_delay_s" in measured:
-            lines.append(f"Current reached zero threshold after {measured['zero_delay_s']:.3f} s")
+            lines.append(f"Current reached shutdown threshold after {measured['zero_delay_s']:.3f} s")
         else:
-            lines.append("Zero current unconfirmed")
+            lines.append("Shutdown threshold unconfirmed")
         if not after or not before:
             lines.append("Incomplete mode transition")
             continue
         elapsed = measured["short_s"]
         lines.append(f"Short to CV   {elapsed:.3f} s" + ("   (over limit)" if elapsed > r.short_s else ""))
-        returned = _steady(after, base.cv, base.a, r) if base.input_on and not base.unreg and base.a > r.zero_a else None
+        returned = _steady(after, base.cv, base.a, r) if base.input_on and not base.unreg and base.a > r.short_zero_a else None
         if returned is not None:
             lines.append(f"Output returned to baseline range after {returned-after[0].t:.3f} s from CV")
         else:

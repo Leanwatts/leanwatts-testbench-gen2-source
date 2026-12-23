@@ -70,6 +70,19 @@ class AftTests(TestCase):
             with self.assertRaises(ValueError):
                 CanRecipe.parse({**data, **invalid})
 
+    def test_short_recipe_migration_bounds_and_independent_cutoff(self):
+        legacy = dict(self.r.to_dict(), zero_a=.23)
+        del legacy["short_zero_a"], legacy["short_can_s"]
+        migrated = CanRecipe.parse(legacy)
+        self.assertEqual((migrated.short_zero_a, migrated.short_can_s), (.23, 5))
+        for gap, threshold in ((1.5, .01), (3.2, .59), (5, 1)):
+            data = dict(legacy, short_zero_a=threshold, short_can_s=gap)
+            self.assertEqual(CanRecipe.parse(data).to_dict(), data)
+        for change in (dict(short_can_s=1.4), dict(short_can_s=5.1), dict(short_can_s=2.01),
+                       dict(short_zero_a=1.01), dict(short_zero_a=0), dict(zero_a=1)):
+            with self.assertRaises(ValueError):
+                CanRecipe.parse({**legacy, **change})
+
     def test_all_checkpoints_with_simulated_station_driver(self):
         keys = [k for k, _, _ in plan(self.r)]
         self.assertEqual(keys[4:11], ["point1", "short", "clamp", "point2", "unload", "voltage", "cutoff"])

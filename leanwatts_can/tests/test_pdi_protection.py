@@ -83,6 +83,17 @@ class QualificationTests(TestCase):
         rows[5] = replace(rows[5],a=4)
         self.assertEqual(replay(short=rows,limits=LIMITS)["short"]["status"], "FAIL")
 
+    def test_short_threshold_inclusive_and_separate_from_cutoff(self):
+        limits = replace(LIMITS, short_zero_a=1)
+        rows = rated()+[S(5,.01,1,58.4,55,53,True), S(5.5,0,0,58.4,55,53)]+rated(6.5)
+        sweep = cv(0,58.3,58.31,2)+cv(5,58.4,0,.2,True)
+        result = replay(short=rows, sweep=sweep, limits=limits)
+        self.assertEqual(result["short"]["status"], "PASS")
+        self.assertEqual(result["cutoff"]["status"], "REVIEW")
+        for amps in (1.001, 12.112886):
+            rows[5] = replace(rows[5], a=amps)
+            self.assertEqual(replay(short=rows, limits=limits)["short"]["status"], "FAIL")
+
     def test_voltage_ceiling(self):
         rows = cv(0,60,58.4,0)
         self.assertEqual(replay(voltage=rows)["voltage"]["status"], "REVIEW")

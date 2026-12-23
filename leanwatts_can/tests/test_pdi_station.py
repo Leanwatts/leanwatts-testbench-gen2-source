@@ -2,6 +2,8 @@
 import hashlib
 import tempfile
 import unittest
+import zipfile
+from xml.etree import ElementTree as ET
 from unittest.mock import patch
 
 from leanwatts_can.pdi import station
@@ -9,6 +11,15 @@ from leanwatts_can.pdi.variant import CanRecipe
 from leanwatts_can.tests.test_pdi_support import Bench
 
 CODE = "TEST-101-102-103-104-125000-50-1-4-0-2-3-2-4-0-1-2-3-2-20-2-0-1-1"
+
+
+def report_cells(path):
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            ET.fromstring(archive.read(name))
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert not sheet.findall(".//{*}f")
+        return {c.get("r"): "".join(c.itertext()) for c in sheet.findall(".//{*}c")}
 
 
 class Bus:
@@ -184,6 +195,47 @@ class TestStation(unittest.TestCase):
         rx.feed(dict(frames=[], dropped_malformed=0), 3.6)
         with self.assertRaises(station.CycleAbort):
             rx.feed(dict(frames=[], dropped_malformed=0), 3.8)
+
+    def test_short_message_age_and_diagnostics(self):
+        self.bus.commands.append(False)
+        for gap in (1.5, 3.2, 5):
+            r = CanRecipe.parse(dict(self.r.to_dict(), adapter="waveshare", short_can_s=gap))
+            rx = station.Receiver(self.p, r, "EXAMPLE1")
+            rx.feed(self.bus.receive(), 0)
+            rx.feed(self.bus.receive(), 1)
+            rx.short_check.set()
+            batch = self.bus.receive()
+            del batch["frames"][1]
+            rx.feed(batch, 1+gap)
+            with self.assertRaisesRegex(station.CycleAbort, "expired.*firmware 00000103"):
+                rx.feed(batch, 1+gap+.01)
+            rx.short_check.clear()
+            with self.assertRaisesRegex(station.CycleAbort, "limit 1.5 s"):
+                rx.feed(batch, 1+gap+.02)
+
+    def test_short_can_current_only_during_bounded_stimulus(self):
+        r = CanRecipe.parse(dict(self.r.to_dict(), maximum=56, adapter="waveshare"))
+        self.p.amp, self.p.scale = 6, 10
+        rx = station.Receiver(self.p, r, "EXAMPLE1")
+        self.bus.commands.append(False)
+        rx.feed(self.bus.receive(), 0)
+        rx.feed(self.bus.receive(), 1)
+        rx.limit = 56
+        frame = self.bus.receive()["frames"][0]
+        frame["data"][6:] = [2, 50]  # 56.2 A in report 4
+        batch = dict(frames=[frame], dropped_malformed=0)
+        with self.assertRaisesRegex(station.CycleAbort, "56.2 A > 56 A"):
+            rx.feed(batch, 1.01)
+        rx.short_check.set()
+        rx.short_until = 2
+        rx.feed(batch, 1.1)
+        self.assertEqual(rx.info["short_can_peak_a"], 56.2)
+        frame["data"][self.p.volt:self.p.volt+2] = [2, 48]
+        with self.assertRaisesRegex(station.CycleAbort, "W > 3100 W"):
+            rx.feed(batch, 1.2)
+        frame["data"][self.p.volt:self.p.volt+2] = [0, 79]
+        with self.assertRaisesRegex(station.CycleAbort, "56.2 A > 56 A"):
+            rx.feed(batch, 2)
 
     def test_burst_order_and_wrong_serial(self):
         recipe = CanRecipe.parse(dict(self.r.to_dict(), adapter="waveshare"))
@@ -397,10 +449,10 @@ class Test16S(unittest.TestCase):
         self.assertEqual(float(row["Point 1 min V"]), 52.4)
         self.assertEqual(float(row["Point 2 max A"]), 51.5)
         self.assertTrue(row["Point 2 Estimated efficiency % (PF 1)"])
-        dest = self.b.tmp / "report.html"
+        dest = self.b.tmp / "report.xlsx"
         svc.export_summary(self.session.id, dest)
-        report = dest.read_text(encoding="utf-8")
-        for label in ("±0.6 V, ±1.5 A", "53 V, 55 A", "57 V, 50 A", "output stays ON", "2915.00", "2850.00"):
+        report = "\n".join(report_cells(dest).values())
+        for label in ("±0.6 V, ±1.5 A", "53 V, 55 A", "57 V, 50 A", "output stays ON", "2915.0", "2850.0"):
             self.assertIn(label, report)
 
     def test_full_current_and_advisory_eic(self):
@@ -416,21 +468,22 @@ class Test16S(unittest.TestCase):
         self.assertFalse(result.details["can"].get("eic_notes"))
         self.assertFalse(result.measurements["efficiency_validated"])
         self.assertEqual([x["target"] for x in result.details["can"]["unload"]], [40, 25, 10, 5])
-        dest = self.b.tmp / "report.html"
+        dest = self.b.tmp / "report.xlsx"
         self.b.svc.export_summary(self.session.id, dest)
-        html = dest.read_text(encoding="utf-8")
-        self.assertIn("EXAMPLE1", html)
-        self.assertIn("96.90", html)
-        self.assertIn("PF 1.00", html)
-        self.assertIn("Automated Functional Test", html)
-        self.assertIn("54 V, 55 A", html)
-        self.assertEqual(html.count("EXAMPLE1"), 1)
+        report = "\n".join(report_cells(dest).values())
+        self.assertIn("EXAMPLE1", report)
+        self.assertAlmostEqual(float(report_cells(dest)["N5"]), 96.9, places=2)
+        self.assertAlmostEqual(float(report_cells(dest)["W5"]), 96.9, places=2)
+        self.assertIn("PF 1.00", report)
+        self.assertIn("Automated Functional Test", report)
+        self.assertIn("54 V, 55 A", report)
+        self.assertEqual(report.count("EXAMPLE1"), 1)
         self.b.svc.export_summary(self.session.id, dest, "Lead & QA", customer="Example Co", work_order="WO-001",
                                   inspector="Inspector <A>", process="Remote", inspection_date="01 Feb 2026")
-        html = dest.read_text(encoding="utf-8")
-        for item in ("Lead &amp; QA", "Example Co", "WO-001", "Inspector &lt;A&gt;", "Remote", "01 Feb 2026"):
-            self.assertIn(item, html)
-        self.assertEqual(html.split("</table>")[0].count("<tr>"), 4)
+        report = "\n".join(report_cells(dest).values())
+        for item in ("Lead & QA", "Example Co", "WO-001", "Inspector <A>", "Remote", "01 Feb 2026"):
+            self.assertIn(item, report)
+        self.assertEqual(report_cells(dest)["C4"], "AFT result")
 
     def test_line_variation_and_missing_pair(self):
         from leanwatts_can.pdi.summary import paired_estimate, point_estimate

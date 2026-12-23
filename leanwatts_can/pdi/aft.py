@@ -73,8 +73,11 @@ def short_samples(phase, recipe, guard):
         maximum = recipe.short_s
         if not 0 < maximum <= 3 or phase.release_armed(maximum) is not True:
             raise CycleAbort("Short release not armed")
-        deadline = monotonic() + maximum
-        timer = Timer(maximum, release)
+        delay = phase.release_delay(maximum) if hasattr(phase, "release_delay") else maximum
+        if not 0 < delay <= maximum:
+            raise CycleAbort("Invalid short release interval")
+        deadline = monotonic() + delay
+        timer = Timer(delay, release)
         timer.daemon = True
         timer.start()
         try:
@@ -162,7 +165,7 @@ def protection_step(cycle, key):
                     stage = ""
                     if key == "short":
                         if sample.short_active:
-                            stage = "Short · " if abs(sample.a) > r.zero_a else "Zero current · "
+                            stage = "Short · " if abs(sample.a) > r.short_zero_a else "Threshold reached · "
                         else:
                             stage = "CV recovery · " if len(rows) > 5 else "Baseline · "
                     cycle.aft(key, "RUNNING", f"{stage}{sample.v:.3f} V / {sample.a:.3f} A")
@@ -177,7 +180,7 @@ def protection_step(cycle, key):
             during = [s for s in rows if s.short_active]
             if during:
                 after = [s for s in rows if s.t > during[-1].t]
-                evidence[key].update(short_evidence(during, after, r.zero_a))
+                evidence[key].update(short_evidence(during, after, r.short_zero_a))
             if "input OFF" in str(exc):
                 evidence[key]["interrupted"] = True
         evidence[key]["reason"] = str(exc)
@@ -191,7 +194,7 @@ def protection_step(cycle, key):
     value = result.get(field)
     label = f"{value:.3f} {unit}" if value is not None else result.get("reason", "Unverified")
     if key == "short" and value is not None:
-        label = f"Zero {result['zero_delay_s']:.2f} s / recovery {value:.2f} s"
+        label = f"Threshold {result['zero_delay_s']:.2f} s / recovery {value:.2f} s"
     state = result["status"]
     if key == "voltage" and state == "PASS":
         label += " peak / OFF"
