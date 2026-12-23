@@ -62,6 +62,7 @@ class PdiController(QObject):
     attempt_finished = Signal(object, str)  # AttemptResult or None, error text
     checked = Signal(object, str)           # InstrumentCheck or None, error text
     queue_changed = Signal()
+    session_ended = Signal(str)            # the report folder of the session that just ended
     retry_requested = Signal()              # the app sends what is due now (wired to the PDI outbox service)
     _finished = Signal(object, str, object)  # worker -> GUI: result, error, session used
 
@@ -151,8 +152,14 @@ class PdiController(QObject):
     def end_session(self):
         if self._busy or self.session is None:
             return
-        self.session.end()
+        session = self.session
+        session.end()
         self.session = None
+        try:
+            folder = str(self.service.report_folder(session.id))
+        except Exception:
+            return      # no reports folder; the session itself has ended
+        self.session_ended.emit(folder)
 
     # ---- instrument check (read-only; load input stays off)
     def check_instruments(self, load_port, eic_port):

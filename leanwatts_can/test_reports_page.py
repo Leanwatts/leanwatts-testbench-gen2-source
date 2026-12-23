@@ -9,8 +9,8 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSizePolicy,
     QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QVBoxLayout, QWidget,
@@ -28,7 +28,8 @@ STALE_SECONDS = 60      # coming back to the tab after this long asks Ops again
 RESULT_COLUMN, VIEW_COLUMN = 6, 7
 COLUMN_WEIGHTS = (200, 125, 115, 130, 100, 90, 150, 125)     # share of the width; the columns always fill the table
 CHOOSE = "Choose a work order to see its test results."
-LOCAL_ONLY = "Results of this charger stay on this bench. They are not in the Ops report."
+LOCAL_ONLY = "Results of this charger stay on this bench. They are not in the Ops report. Only the report files are archived."
+TEST_RUNNING = "A test is running. Open Drive when it has finished."
 
 
 class RowsModel(QAbstractTableModel):
@@ -160,6 +161,8 @@ class TestReportsPage(QWidget):
         self.fetch_work_orders = None
         self.session_work_order = lambda: ""
         self.unsent_counts = lambda: (0, 0)
+        self.unsent_files = lambda: (0, 0)      # the same for report files on their way to the archive
+        self.open_url = lambda url: QDesktopServices.openUrl(QUrl(url))
         self.bench_service = lambda: None
         self.is_busy = lambda: False
         self.stop_run = lambda: None    # the main window's Stop, for the windows that can cover it
@@ -205,10 +208,12 @@ class TestReportsPage(QWidget):
         self.pdf_button.clicked.connect(lambda _checked=False: self.save("pdf"))
         self.csv_button = QPushButton("Download CSV")
         self.csv_button.clicked.connect(lambda _checked=False: self.save("csv"))
-        for button in (self.refresh_button, self.pdf_button, self.csv_button):
+        self.drive_button = QPushButton("Open in Drive")
+        self.drive_button.clicked.connect(lambda _checked=False: self.open_drive())
+        for button in (self.refresh_button, self.pdf_button, self.csv_button, self.drive_button):
             button.setFixedWidth(150)
             top.addWidget(button)
-        for widget in (self.work_order, self.refresh_button, self.pdf_button, self.csv_button):
+        for widget in (self.work_order, self.refresh_button, self.pdf_button, self.csv_button, self.drive_button):
             widget.setFixedHeight(40)
         body.addLayout(top)
 
@@ -350,10 +355,11 @@ class TestReportsPage(QWidget):
     def update_unsent(self):
         try:
             pending, refused = self.unsent_counts()
+            files = self.unsent_files()
         except (OSError, ValueError):
             return
         self._pending = pending
-        text = trd.unsent_text(pending, refused)
+        text = " ".join(t for t in (trd.unsent_text(pending, refused), trd.unsent_files_text(*files)) if t)
         self.unsent.setText(text)
         self.unsent.setVisible(bool(text))
 
@@ -387,6 +393,8 @@ class TestReportsPage(QWidget):
             self.dialog.close()
             if not self.jobs.running("save"):
                 self._show_saved("")
+        if reference.upper() != self.reference.upper():
+            self.jobs.cancel("drive")       # the folder of the work order that was on screen
         self.reference = reference
         self.work_order.setText(reference)
         self._load()
@@ -439,6 +447,7 @@ class TestReportsPage(QWidget):
         ready = self.report is not None and not self.jobs.running("save")
         self.pdf_button.setEnabled(ready)
         self.csv_button.setEnabled(ready)
+        self.drive_button.setEnabled(bool(self.reference) and not self.jobs.running("drive"))
 
     def _show_rows(self, from_top=False):
         rows = self.report.rows if self.report else ()
@@ -547,10 +556,35 @@ class TestReportsPage(QWidget):
         self.saved.setText(text)
         self.saved.setVisible(bool(text))
 
+    # ------------------------------------------------------------------ the archive
+    def open_drive(self):
+        """Ask Ops for the work order's Drive folder and open it in the browser. Not while a test runs: the browser would
+        cover the Stop button."""
+        if not self.reference or self.jobs.running("drive"):
+            return
+        if self.is_busy():
+            self.notice.setText(TEST_RUNNING)
+            return
+        number, provider = self.reference, self._client_provider
+
+        def done(url, failure):
+            self._show_save_buttons()
+            if failure is not None:
+                self.notice.setText(failure.text)
+            elif self.is_busy():
+                self.notice.setText(TEST_RUNNING)
+            elif not self.open_url(url):
+                self.notice.setText("The browser could not be opened.")
+            else:
+                self.notice.clear()
+        self.jobs.start("drive", lambda: trd.drive_folder(trd.client_from(provider).work_order_archive(number), number), done,
+                        subject="work order " + number)
+        self._show_save_buttons()
+
     # ------------------------------------------------------------------ end
     def reset(self):
         """After sign-out: nothing of the last person's work stays on screen."""
-        for slot in ("report", "save"):
+        for slot in ("report", "save", "drive"):
             self.jobs.cancel(slot)
         self._quiet.stop()
         self.report, self.reference, self._followed, self._loaded_at = None, "", "", None

@@ -4,6 +4,7 @@ import threading
 from leanwatts_can.dashboard_client import DashboardError
 
 WO = "WO-S00473"
+DRIVE = "https://drive.google.com/drive/folders/example"
 PDF, CSV = b"%PDF-1.4 fake", b"\xef\xbb\xbfSerial,Result\r\n"
 
 
@@ -76,6 +77,7 @@ class FakeClient:
     def __init__(self):
         self.reports = {WO: report()}
         self.serials = {}
+        self.archive = {"connected": True, "work_order": WO, "folder_url": DRIVE, "files": []}
         self.error = None
         self.calls = []
         self.threads = set()
@@ -107,3 +109,6 @@ class FakeClient:
 
     def serial_test_report_pdf(self, serial):
         return self._answer("serial_pdf", serial, PDF)
+
+    def work_order_archive(self, ref):
+        return self._answer("archive", ref, self.archive)
