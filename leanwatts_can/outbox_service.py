@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from .dashboard_client import DashboardError
 
@@ -189,6 +189,7 @@ class ArchiveOutboxService(OutboxService):
     is one worker that queues one changed folder and sends one file. Whether the station is busy is asked on the GUI
     thread before every step, so a test waits for at most the one file already on its way."""
     batch = 1
+    _check_station = Signal(object)
     REST_SECONDS = 60               # after a failed send
     REST_NOT_DEPLOYED = 900         # Ops is older than the archive: do not upload megabytes only to be refused
 
@@ -196,6 +197,28 @@ class ArchiveOutboxService(OutboxService):
         super().__init__(outbox, client_provider, **kwargs)
         self.archiver = archiver
         self._rest_until = None
+        self._check_station.connect(self._answer_busy)
+        self._closed = False
+
+    def start(self):
+        self._closed = False
+        super().start()
+
+    def stop(self):
+        self._closed = True
+        super().stop()
+
+    def _answer_busy(self, answer):
+        if not self._closed and not self._busy_check():
+            answer.set()
+
+    def _busy_for_send(self):
+        # A test may have started during the disk scan. Only the GUI may inspect widgets.
+        if QThread.currentThread() == self.thread():
+            return self._closed or self._busy_check()
+        idle = threading.Event()
+        self._check_station.emit(idle)
+        return not idle.wait(1) or self._closed
 
     def request(self, folder):
         """A session ended: its folder is queued at the next step."""
@@ -206,7 +229,7 @@ class ArchiveOutboxService(OutboxService):
         super().resume()
 
     def _on_timer(self):
-        if self._sending or self._busy_check():
+        if self._closed or self._sending or self._busy_check():
             return
         self._sending = True
         threading.Thread(target=self._work, name="report-archive", daemon=True).start()
@@ -224,7 +247,7 @@ class ArchiveOutboxService(OutboxService):
             now = self._clock()
             queued = self.archiver.step(now)
             rest = self._rest_until is not None and 0 < self._rest_until - now <= self.REST_NOT_DEPLOYED
-            summary = dict(summary, stopped="rest") if rest else self.tick(now, busy=lambda: False)
+            summary = dict(summary, stopped="rest") if rest else self.tick(now, busy=self._busy_for_send)
             summary["queued"] = queued
         except Exception as exc:    # a full or locked disk: tried again at the next timer step
             summary["error"] = type(exc).__name__

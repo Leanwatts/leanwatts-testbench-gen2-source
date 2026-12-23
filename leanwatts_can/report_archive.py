@@ -36,6 +36,7 @@ SNAPSHOT_SECONDS = 2 * 3600                 # an open session's folder is queued
 SCAN_SECONDS = 300
 MAX_WAITING = 20                            # queued copies kept on disk; the rest waits in the reports folder
 MAX_DEPTH = 4
+SESSION_EVIDENCE = ("pdi_backup", "pdi_full_csv", "pdi_range_csv")
 # "WO-S00479-1_Full.csv"; older versions wrote plain "Full.csv" in a folder per session.
 KINDS = (("Full.csv", "pdi_full_csv"), ("Range.csv", "pdi_range_csv"), ("AKASA.xlsx", "pdi_akasa_xlsx"),
          ("Summary.html", "pdi_summary_html"))
@@ -150,6 +151,8 @@ class ReportArchiver:
         """[(path, kind, signature)] of one report folder and its backups."""
         found = []
         for place in (folder, folder / "_backup"):
+            if not place.resolve().is_relative_to(self.root.resolve()):
+                raise ValueError("Report folder outside reports root")
             try:
                 with os.scandir(place) as entries:
                     for entry in entries:
@@ -157,7 +160,7 @@ class ReportArchiver:
                         if kind and entry.is_file(follow_symlinks=False):
                             status = os.stat(entry.path)
                             found.append((Path(entry.path), kind, [status.st_mtime_ns, status.st_size]))
-            except OSError:
+            except FileNotFoundError:
                 continue
         return sorted(found, key=lambda item: item[0].name)
 
@@ -181,8 +184,11 @@ class ReportArchiver:
         for folder in self._folders():
             last = self._state["folders"].get(self._key(folder))
             waited = not isinstance(last, (int, float)) or not 0 <= now - last < SNAPSHOT_SECONDS
-            if (starting or waited) and self._changed(self._files(folder)):
-                due.append(folder)
+            try:
+                if (starting or waited) and self._changed(self._files(folder)):
+                    due.append(folder)
+            except (OSError, ValueError):
+                continue
         return due
 
     def _next(self, now):
@@ -212,30 +218,45 @@ class ReportArchiver:
     def _archive(self, folder, now):
         folder.relative_to(self.root)       # ValueError for a folder that is not one of ours
         read = []
+        incomplete = False
         for path, kind, signature in self._files(folder):
             key = self._key(path)
             known = self._state["files"].get(key) or {}
-            if known.get("signature") == signature and kind != "pdi_backup":
+            # Unchanged CSVs and backups can still disqualify a newly written summary.
+            if known.get("signature") == signature and kind not in SESSION_EVIDENCE:
                 continue
             if signature[1] > MAX_FILE_BYTES:
                 if not known.get("too_large"):
                     log.warning("A report file is over 8 MiB and cannot be archived (%s).", kind)
                 self._state["files"][key] = {"signature": signature, "fingerprint": "", "too_large": True}
+                incomplete |= kind in SESSION_EVIDENCE
                 continue
             try:
                 with FILES_LOCK:    # Windows cannot replace a file that is open here
-                    data = path.read_bytes()
+                    with path.open("rb") as stream:
+                        data = stream.read(MAX_FILE_BYTES + 1)
                     status = os.stat(path)
+                    if len(data) > MAX_FILE_BYTES or [status.st_mtime_ns, status.st_size] != signature:
+                        raise OSError("Report changed during archive scan")
             except OSError:
+                incomplete |= kind in SESSION_EVIDENCE
                 continue            # in use or gone: looked at again at the next scan
             read.append((path, key, kind, [status.st_mtime_ns, status.st_size], data))
         work_order, held_back = self._about(folder, read)
+        slots = MAX_WAITING - len(self.outbox.pending_items())
         queued = False
         for path, key, kind, signature, data in read:
+            if incomplete and kind != "pdi_backup":
+                continue  # retry when the evidence is readable, without marking these files archived
             mark = fingerprint(kind, data)
             known = self._state["files"].get(key) or {}
             if known.get("fingerprint") != mark and key not in held_back:
+                if slots <= 0:
+                    # Leave unqueued versions unmarked so a restart can resume this folder too.
+                    self.request(folder)
+                    break
                 self._queue(path.name if "_" in path.name else f"{folder.name}_{path.name}", kind, data, signature, work_order, now)
+                slots -= 1
                 queued = True
             self._state["files"][key] = {"signature": signature, "fingerprint": mark}
         if queued:
@@ -251,22 +272,32 @@ class ReportArchiver:
                 continue
             try:
                 session = json.loads(data.decode("utf-8"))["session"]
+                simulated = bool(session.get("simulation")) or any(
+                    run.get("simulation") or run.get("result") == "SIMULATION"
+                    for run in session.get("runs", []))
                 sessions.append(session)
-                simulated = bool(session.get("simulation"))
             except (ValueError, KeyError, TypeError, AttributeError):
                 simulated = True    # not a readable backup of this app
             if simulated:
                 held_back.add(key)
-        rows = []
-        if not sessions:
-            for path, _key, kind, _signature, data in read:
-                if kind == "pdi_full_csv":
-                    rows += list(csv.DictReader(io.StringIO(data.decode("utf-8-sig", "replace"), newline="")))
-        mixed = bool(held_back) or any(str(r.get("Simulation")).lower() in ("true", "1", "yes") or r.get("Result") == "SIMULATION"
-                                       for r in rows)
+        mixed = bool(held_back)
+        names = [s.get("work_order") for s in sessions if s.get("mode") == "wo"]
+        for _path, _key, kind, _signature, data in read:
+            if kind not in ("pdi_full_csv", "pdi_range_csv"):
+                continue
+            rows = csv.DictReader(io.StringIO(data.decode("utf-8-sig", "replace"), newline=""))
+            try:
+                for row in rows:
+                    if not names and row.get("Work order"):
+                        names.append(row["Work order"])
+                    if (str(row.get("Simulation")).strip().lower() in ("true", "1", "yes")
+                            or any(row.get(col) == "SIMULATION" for col in ("Result", "Latest result", "Previous result"))):
+                        mixed = True
+                        break
+            except csv.Error:
+                mixed = True
         if mixed:
             held_back |= {key for _path, key, kind, _signature, _data in read if kind != "pdi_backup"}
-        names = [s.get("work_order") for s in sessions if s.get("mode") == "wo"] + [r.get("Work order") for r in rows]
         name = next((n.strip() for n in names if isinstance(n, str) and n.strip()), "")
         if not name and not sessions and not _DAY.fullmatch(folder.name):
             name = _LEGACY.sub("", folder.name)

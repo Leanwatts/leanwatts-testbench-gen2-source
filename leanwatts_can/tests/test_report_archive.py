@@ -160,13 +160,58 @@ class WhatIsQueued(ArchiverCase):
         (old / "Full.csv").write_text("Work order,Result,Simulation\nWO-S00400,SIMULATION,YES\n")
         self.assertEqual(self.drain(), [])
 
+    def test_unchanged_simulated_csv_blocks_a_new_summary_even_with_a_real_backup(self):
+        folder = self.root / WO
+        folder.mkdir(parents=True)
+        (folder / "Full.csv").write_text("Work order,Result\n" + WO + ",SIMULATION\n")
+        self.assertEqual(self.drain(), [])
+        (folder / "LW-PDI-1_real.json").write_text(json.dumps({
+            "session": {"mode": "wo", "work_order": WO, "simulation": False, "runs": []}}))
+        (folder / "Summary.html").write_text("includes simulated results")
+        self.archiver.request(folder)
+        self.assertEqual(self.drain(), ["LW-PDI-1_real.json"])
+
+    def test_simulated_attempt_or_previous_result_keeps_mixed_files_local(self):
+        folder = self.root / WO
+        folder.mkdir(parents=True)
+        (folder / "Range.csv").write_text("Latest result,Previous result\nPASS,SIMULATION\n")
+        self.assertEqual(self.drain(), [])
+        (folder / "LW-PDI-1_test.json").write_text(json.dumps({
+            "session": {"simulation": False, "runs": [{"result": "SIMULATION"}]}}))
+        self.archiver.request(folder)
+        self.assertEqual(self.drain(), [])
+
+    def test_unreadable_backup_defers_summary_until_a_later_scan(self):
+        folder = self.root / WO
+        folder.mkdir(parents=True)
+        (folder / "Summary.html").write_text("result")
+        backup = folder / "LW-PDI-1_real.json"
+        backup.write_text(json.dumps({"session": {"simulation": False, "runs": []}}))
+        original = Path.open
+        def locked(path, *args, **kwargs):
+            if path == backup:
+                raise PermissionError("in use")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", locked):
+            self.assertEqual(self.drain(), [])
+        self.now += ra.SCAN_SECONDS
+        self.assertEqual(len(self.drain()), 2)
+
     def test_a_file_over_the_limit_is_counted_and_the_rest_goes(self):
         self.finished_unit()
-        with patch.object(ra, "MAX_FILE_BYTES", (self.root / WO / (WO + "_Full.csv")).stat().st_size - 1):
-            self.drain()
-            self.assertGreaterEqual(self.archiver.too_large(), 1)
+        # Oversize just the CSV. Shrinking the limit also excluded the backup used to check simulation.
+        with (self.root / WO / (WO + "_Full.csv")).open("ab") as stream:
+            stream.truncate(ra.MAX_FILE_BYTES + 1)
+        self.drain()
+        self.assertEqual(self.archiver.too_large(), 1)
         self.assertNotIn("pdi_full_csv", [b["kind"] for b in self.bodies()])
-        self.assertTrue(self.bodies())
+        self.assertEqual([b["kind"] for b in self.bodies()], ["pdi_backup"])
+
+    def test_oversized_backup_cannot_clear_a_cumulative_report(self):
+        self.finished_unit()
+        with patch.object(ra, "MAX_FILE_BYTES", (self.root / WO / (WO + "_Full.csv")).stat().st_size - 1):
+            self.assertEqual(self.drain(), [])
+            self.assertGreaterEqual(self.archiver.too_large(), 2)
 
     def test_the_largest_file_fits_the_queue_and_the_request(self):
         folder = self.root / "WO-S00700"
@@ -184,12 +229,25 @@ class WhatIsQueued(ArchiverCase):
             s = self.finished_unit()
             self.drain()
             waiting = len(self.outbox.pending_items())
+            self.assertEqual(waiting, 1)
             self.b.run(s, *pair(2))
             self.archiver.request(self.b.svc.report_folder(s.id))
             self.assertEqual(self.drain(), [])
             for item in self.outbox.pending_items():
                 self.outbox.mark_sent(item)
             self.assertEqual(len(self.drain()), waiting)
+
+    def test_one_folder_resumes_across_restart_without_overfilling_the_queue(self):
+        self.finished_unit()
+        with patch.object(ra, "MAX_WAITING", 2):
+            first = set(self.drain())
+            self.assertEqual(len(first), 2)
+            for item in self.outbox.pending_items():
+                self.outbox.mark_sent(item)
+            self.start()
+            rest = set(self.drain())
+            self.assertEqual(len(rest), 2)
+            self.assertEqual(len(first | rest), 4)
 
     def test_a_missing_or_foreign_folder_is_harmless(self):
         self.assertFalse(self.archiver.step())
@@ -298,6 +356,24 @@ class HowItIsSent(ArchiverCase):
         with patch.object(threading, "Thread", side_effect=AssertionError("no work while busy")):
             service._on_timer()
         self.assertEqual(self.outbox.pending_items(), [])
+
+    def test_test_starting_during_scan_defers_the_send(self):
+        self.finished_unit()
+        client = FakeClient()
+        busy = []
+        service = self.service(client, busy=lambda: bool(busy))
+        step = self.archiver.step
+        def scan(now):
+            queued = step(now)
+            busy.append(True)
+            return queued
+        with patch.object(self.archiver, "step", scan):
+            service._work()
+        self.assertEqual(client.calls, [])
+        self.assertEqual(len(self.outbox.pending_items()), 4)
+        busy.clear()
+        service._work()
+        self.assertEqual(len(client.calls), 1)
 
     def test_the_timer_step_works_off_the_gui_thread(self):
         self.finished_unit()

@@ -32,10 +32,10 @@ The same file name is sent again whenever its content changed. Ops must keep eve
 
 ## Limits
 
-- A file over 8 MiB is not sent. It is counted on Test reports and stays on the bench.
+- A file over 8 MiB is counted on Test reports and stays on the bench. If a backup or CSV is too large or unreadable, cumulative reports wait until simulation can be checked. Independently verified real backups can still be sent.
 - The CSV and Excel files mix all sessions of a work order. If one of them was simulated, those files are held back and only
   the backups of the real sessions are sent.
-- At most 20 copies wait in the queue. With Ops away for long, versions in between are skipped; the newest is sent.
+- At most 20 copies wait in the queue. A partial folder resumes when space opens. If Ops is offline for a long time, the newest version replaces intermediate changes that have yet to be queued.
 - A file Ops refused is not sent again until its content changes.
 - A file already on its way when a test starts is finished.
 
