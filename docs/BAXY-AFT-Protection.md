@@ -1,8 +1,8 @@
 # BAXY 16S AFT protection review
 
-In the BAXY recipe dialog, choose **AFT protection sequence (offline)** to see the proposed order or **Review recorded protection data** to read one JSON file. The viewer does not connect to hardware, start tests, edit history, or qualify a unit for release. These controls are local development changes.
+Use **AFT test sequence** in the BAXY recipe to see the order. **Review recorded protection data** evaluates a file separately. Imported observations never satisfy live checks.
 
-## Proposed order
+## Run order
 
 1. Verify identity and low-current START, OCV, SOC echo and LCD.
 2. Setpoint 1 is **53 V, 55 A** (2,915 W). Record rated output and estimated efficiency.
@@ -12,7 +12,13 @@ In the BAXY recipe dialog, choose **AFT protection sequence (offline)** to see t
 6. Group the 60 V response and cutoff observations. They are distinct measurements. A load setpoint above available source voltage can produce zero current without shutdown. The 59 V trip stays active. A zero-current observation requires prior loaded evidence and a stopped status or independently low terminal voltage. Record last loaded voltage, load setting at zero and actual terminal voltage at zero separately. A 0.1 V step brackets the transition, it does not measure an exact threshold.
 7. CAN timeout and restart require an independently verified active baseline and safe shutdown. Finish with STOP and independent output verification. Never interpret an earlier protective shutdown as a CAN timeout.
 
-The preset in **4  Load + EIC** requires explicit selection and saving. Older saved recipes retain their original settings. The live bridge continues to limit requests to 58.4 V and 55 A. The 60 A, short-circuit and 60 V checks use offline evidence only. A batch result is incomplete when a basic pass has no evidence for the extended checks. Original basic results remain in the full export. Simulation does not create live evidence.
+Select the rated preset in **4  Point 1** and save it. Both points have independent minimum and maximum voltage and current settings. Existing recipes inherit their former tolerances bounded by the station limits. Live readings appear after Maynuo validation. Estimates wait for paired EIC data. The five-sample grading window and the electrical limits remain mandatory.
+
+The current bridge limits requests to 58.4 V and 55 A. The standard Maynuo driver has no verified timed short release. Each unsupported checkpoint records BLOCKED. A basic pass with missing protection evidence yields INCOMPLETE in the AFT view and batch report. See the full CSV for basic results. Simulations cannot qualify hardware.
+
+A station driver must establish readiness for each phase, coordinate exclusive stimulus control with the station, provide fresh readbacks, enforce automatic short release independently of the PC, and verify restoration on exit. Unconfirmed restoration or a protection failure stops the run. The [M97 manual](https://www.maynuo.eu/_downloads/b01cd9e5617fbb5e4b7f04e7c2cb6d03#page=43) and [M98 manual](https://www.scribd.com/document/551243143/M9812-Maynuo-Electronic-Load-2012050437183497) document command 26. Neither establishes timed release for the M8437B.
+
+The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
 ## Recorded file format
 

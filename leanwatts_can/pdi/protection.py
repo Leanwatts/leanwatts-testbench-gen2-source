@@ -1,4 +1,4 @@
-"""BAXY protection qualification from recorded observations only.
+"""BAXY protection evaluation shared by the station and the capture viewer.
 
 This module never owns a CAN adapter or electronic load. A requested value
 in a trace is evidence of an external stimulus, never a station command.
@@ -52,6 +52,12 @@ class Limits:
     recovery_s: float | None = None
     max_voltage: float | None = None
     cutoff_band: tuple | None = None
+    clamp_band: tuple = (53, 55)
+
+    @classmethod
+    def from_recipe(cls, r):
+        return cls(r.zero_a, r.short_s, r.recovery_s, r.max_voltage, (r.cutoff_low, r.cutoff_high),
+                   (r.clamp_min, r.clamp_max))
 
 
 def _checked(samples):
@@ -81,7 +87,8 @@ def _rated(rows, request):
                     and 53 <= s.a <= 56 for s in rows))
 
 
-def current_limit(samples):
+def current_limit(samples, limits=Limits()):
+    low, high = limits.clamp_band
     rows = _checked(samples)
     if not rows:
         return {"status": NOT_RUN}
@@ -93,11 +100,12 @@ def current_limit(samples):
         return {"status": "FAIL", "peak_a": peak, "stayed_on": "No",
                 "reason": "Output interrupted during 60 A request"}
     result = {"status": "REVIEW", "peak_a": peak, "stayed_on": "Yes"}
-    if peak > 55:
-        result.update(status="FAIL", reason="Output exceeded 55 A")
+    if peak > high:
+        result.update(status="FAIL", reason=f"Output exceeded {high:g} A")
     if _stable(rows[-5:], "a", .1):
         result.update(limit_a=fmean(s.a for s in rows[-5:]),
-                      status="PASS" if _rated(rows[-5:], 60) and peak <= 55 else "FAIL")
+                      status="PASS" if _rated(rows[-5:], 60) and peak <= high
+                      and min(s.a for s in rows[-5:]) >= low else "FAIL")
     return result
 
 
@@ -129,7 +137,7 @@ def short_recovery(samples, limits):
     return dict(result, status="FAIL" if after[-1].t-after[0].t >= limits.recovery_s else "REVIEW")
 
 
-def voltage_limit(samples, limits):
+def voltage_limit(samples, limits, *, require_shutdown=False):
     rows = list(samples)
     if not rows:
         return {"status": NOT_RUN}
@@ -138,12 +146,31 @@ def voltage_limit(samples, limits):
         _checked(rows)
     except ValueError as exc:
         return {"status": "REVIEW", "reason": str(exc), "peak_v": peak if isfinite(peak) else None}
-    if any(s.request_v != 60 or s.cv != 60 or s.short_active or not s.input_on for s in rows):
+    # A shutdown needs an active baseline before the 60 V stimulus. A disconnected load is not a pass.
+    stimulus = rows
+    if require_shutdown:
+        first = next((i for i, s in enumerate(rows) if s.request_v == 60 and s.cv == 60), len(rows))
+        stimulus = rows[first:]
+        if not stimulus or any(s.short_active or not s.input_on for s in rows[:first]):
+            raise ValueError("Missing active baseline or voltage stimulus")
+    if any(s.request_v != 60 or s.cv != 60 or s.short_active or not s.input_on for s in stimulus):
         raise ValueError("60 V request and 60 V CV readback required")
     result = {"status": "REVIEW", "peak_v": peak}
     if limits.max_voltage is not None and 0 < limits.max_voltage < 59:
         if peak > limits.max_voltage:
             result["status"] = "FAIL"
+        elif require_shutdown:
+            tail = stimulus[-5:]
+            if (_stable(tail, "v", .05) and _stable(tail, "a", .1)
+                    and limits.zero_a is not None and 0 < limits.zero_a < 1):
+                off = all(s.v <= .1 and abs(s.a) <= limits.zero_a for s in tail)
+                active = first > 0 and rows[first-1].v > 45 and not rows[first-1].stopped and rows[first-1].a > limits.zero_a
+                if not off:
+                    result.update(status="FAIL", reason="Output still present at 60 V CV")
+                elif active:
+                    result.update(status="PASS", shutdown="Observed", final_v=tail[-1].v)
+                else:
+                    result["reason"] = "Missing active baseline before shutdown"
         elif _stable(rows[-5:], "v", .05) and all(s.v > 0 and not s.stopped for s in rows[-5:]):
             result["status"] = "PASS"
     return result
@@ -187,7 +214,7 @@ def cutoff(samples, limits):
 def replay(*, short=(), clamp=(), voltage=(), sweep=(), limits=Limits()):
     """Independent recorded phases, never evidence for changing a live verdict."""
     results = {}
-    for key, fn, args in (("short", short_recovery, (short, limits)), ("clamp", current_limit, (clamp,)),
+    for key, fn, args in (("short", short_recovery, (short, limits)), ("clamp", current_limit, (clamp, limits)),
                           ("voltage", voltage_limit, (voltage, limits)), ("cutoff", cutoff, (sweep, limits))):
         try:
             results[key] = fn(*args)
@@ -237,7 +264,11 @@ def review_capture(path):
     def numeric(x):
         return type(x) in (int, float) and isfinite(x)
     for k, v in supplied.items():
-        if k == "cutoff_band":
+        if k == "clamp_band":
+            if not (isinstance(v, list) and len(v) == 2 and all(numeric(x) for x in v)
+                    and 53 <= v[0] <= v[1] <= 55):
+                raise ValueError("Invalid clamp band")
+        elif k == "cutoff_band":
             if not (isinstance(v, list) and len(v) == 2 and all(numeric(x) for x in v)
                     and 0 < v[0] <= v[1] < 59):
                 raise ValueError("Invalid cutoff band")

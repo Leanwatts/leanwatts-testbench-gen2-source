@@ -25,15 +25,31 @@ def specification(recipe):
         return f"±{v(key)} {unit}" if _fin(r.get(key)) else f"{unit} unavailable"
     voltage = tolerance("voltage_tolerance", "V")
     current = tolerance("current_tolerance", "A")
+    def point(n, amps):
+        value = f"{v('cv'+n)} V, {amps} A"
+        keys = [unit+n+"_"+edge for unit in ("v", "a") for edge in ("min", "max")]
+        if all(_fin(r.get(k)) for k in keys):
+            vl, vh, al, ah = map(v, keys)
+            value += f"  /  {vl}–{vh} V, {al}–{ah} A"
+        return value
+    checks = list(PROTECTION_SPEC)
+    if "short_s" in r:
+        checks = [
+            ("Short / recovery", f"≤ {v('short_s')} s / ≤ {v('recovery_s')} s, zero ≤ {v('zero_a')} A"),
+            ("Current limiting", f"60 A request → {v('clamp_min')}–{v('clamp_max')} A, output stays ON"),
+            ("Voltage limiting", f"60 V request and CV, OFF, peak ≤ {v('max_voltage')} V"),
+            ("Cutoff detection", f"{v('cutoff_low')}–{v('cutoff_high')} V, 0.1 V steps × 5 readings"),
+        ]
     return (
-        ("Firmware / operating tolerances", f"{firmware_version(r.get('firmware')) or '—'}   /   {voltage}, {current}"),
+        ("Firmware / OCV and transition tolerances", f"{firmware_version(r.get('firmware')) or '—'}   /   {voltage}, {current}"),
         ("Open-circuit voltage", f"{v('request_v')} V {voltage}"),
-        ("Setpoint 1", f"{v('cv1')} V, {v('current')} A"),
-        ("Setpoint 2", f"{v('cv2')} V, {v('current2') if r.get('current2') else v('current')} A"),
+        ("Setpoint 1", point("1", v("current"))),
+        ("Setpoint 2", point("2", v("current2") if r.get("current2") else v("current"))),
         ("Protection limits", f"< {v('trip_v')} V, ≤ {v('maximum')} A, ≤ {v('max_w')} W"),
         ("SOC display and echo", f"{v('soc1')}% then {v('soc2')}%"),
         ("CAN timeout", f"{v('pause_s')} s pause, then restart"),
         ("Final STOP", "≤ 0.10 V for five readings"),
+        *checks,
     )
 
 
@@ -83,9 +99,10 @@ td:first-child{min-width:175px}td:last-child{min-width:140px}th{overflow-wrap:an
 table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first-child,td:last-child{min-width:0}
 *{print-color-adjust:exact}thead{display:table-header-group}}
 </style><body>""")
+    qualification = "<span>Protection checks pending qualification</span>" if counts["INCOMPLETE"] else ""
     parts.append(f"""<header><span>LEANWATTS &nbsp; Automated Functional Test (AFT)</span>
     <span>BAXY 16S &nbsp; Gen2 4855 LCD</span><span>{text(station)}</span>
-    <span>Test date &nbsp; {text(", ".join(sorted(dates)))}</span><span>Assumed PF 1.00</span><span>Protection checks pending qualification</span></header>""")
+    <span>Test date &nbsp; {text(", ".join(sorted(dates)))}</span><span>Assumed PF 1.00</span>{qualification}</header>""")
     left = (("Work order no.", session.get("work_order") or work_order), ("Customer name", customer),
             ("Tested by", ", ".join(sorted(operators))), ("Line lead", lead))
     right = (("Customer PDI inspector", inspector), ("Inspection process", process),
@@ -104,8 +121,10 @@ table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first
             parts.append(f"<td>{text(label)}</td><td>{values}</td>")
         key, value = right[i]
         parts.append(f"<td>{text(key)}</td><td>{text(value)}</td>")
-        name, requirement = PROTECTION_SPEC[i]
-        parts.append(f"<td>{text(name)}</td><td>{text(requirement)}</td></tr>")
+        name = next(iter(specs))[8+i][0]
+        requirements = "<br>".join((f"Spec {n} / " if len(specs) > 1 else "") + text(spec[8+i][1])
+                                    for spec, n in specs.items())
+        parts.append(f"<td>{text(name)}</td><td>{requirements}</td></tr>")
     parts.append("</tbody></table>")
     parts.append("<table><thead><tr><th>Work order number</th><th>Final barcode serial number</th>")
     if len(specs) > 1:

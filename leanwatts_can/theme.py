@@ -83,6 +83,7 @@ STATUS: dict[str, tuple[str, str, str]] = {
     "REVIEW": ("◐", "REVIEW", WARNING),
     "SIMULATION": ("◇", "SIMULATION", MUTED),
     "WAITING": ("·", "WAITING", MUTED),
+    "INCOMPLETE": ("◐", "INCOMPLETE", WARNING),
     # recipe workflow and feasibility
     "approved": ("✔", "approved", SUCCESS),
     "draft": ("✎", "draft", WARNING),

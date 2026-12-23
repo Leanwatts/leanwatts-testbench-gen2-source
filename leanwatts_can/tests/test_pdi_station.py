@@ -44,6 +44,85 @@ class Bus:
         self.closed = True
 
 
+class TestCurrentReduction(unittest.TestCase):
+    """Maynuo and CAN readbacks on a virtual clock. No hardware or real waits."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from leanwatts_can.pdi.load import LoadSample, SimClock
+        self.clock = SimClock(start=10)
+        timer = patch.object(station, "monotonic", self.clock.now)
+        timer.start()
+        self.addCleanup(timer.stop)
+        self.sample = LoadSample(10, 57, 40, True, "CV", 0, 57, remote=True)
+        self.rx = SimpleNamespace(info={"dc_a": 40}, status_time=10)
+        cycle = self.cycle = object.__new__(station.StationCycle)
+        cycle.r = CanRecipe.parse(dict(current=55, current2=50, cv1=53, cv2=57, minimum=48, maximum=56, max_w=3100))
+        cycle.worker = SimpleNamespace(error="", ident=None, rx=self.rx, sent_target=(40, 9))
+        cycle.clock, cycle.until = self.clock.now, 100
+        cycle.stop = Mock()
+        cycle.stop.is_set.return_value = False
+        cycle.stop.wait.side_effect = self.advance
+        cycle.second_v, cycle.max_a = 57, 56
+        cycle.out = SimpleNamespace(rows=[], station={})
+        cycle.load, cycle.on_reading, cycle.on_log = Mock(), Mock(), Mock()
+
+    def advance(self, duration):
+        self.clock.sleep(duration)
+        self.rx.status_time = self.clock.now()
+
+    def settle(self):
+        return self.cycle._settle_current(40, 57, "Unload")
+
+    def test_report_3_with_simulated_recovery(self):
+        from dataclasses import replace
+        # First Maynuo unload reading from report 3. Later clean readings are simulated.
+        transient = replace(self.sample, v=56.99934768676758, i=50.02398681640625, unreg=True)
+        self.cycle.load.read.side_effect = [transient, self.sample, self.sample]
+        self.assertEqual(self.settle()["measured"], 40)
+        self.assertEqual([q["flags"] for q in self.cycle.out.rows], [32, 0, 0])
+
+    def test_unreg_resets_confirmation_and_requires_fresh_can(self):
+        from dataclasses import replace
+        self.cycle.load.read.side_effect = [self.sample, replace(self.sample, unreg=True)] + [self.sample]*3
+        def lag(duration):
+            self.clock.sleep(duration)
+            if self.clock.now() > 10.25:
+                self.rx.status_time = self.clock.now()
+        self.cycle.stop.wait.side_effect = lag
+        self.settle()
+        self.assertEqual(self.cycle.load.read.call_count, 5)
+
+    def test_unreg_cannot_extend_deadline(self):
+        from dataclasses import replace
+        self.cycle.load.read.return_value = replace(self.sample, unreg=True)
+        with self.assertRaisesRegex(station.CycleAbort, "8 s: Maynuo UNREG"):
+            self.settle()
+        self.assertAlmostEqual(self.clock.now(), 18, delta=.101)
+
+    def test_faults_and_changed_settings_still_abort_on_first_sample(self):
+        from dataclasses import replace
+        for change, reason in ((dict(faults=("OCP",)), "protection fault"),
+                               (dict(remote=False), "load changed"), (dict(input_on=False), "load changed"),
+                               (dict(mode="CC"), "load changed"), (dict(cv_set=53), "setting changed"),
+                               (dict(v=55), "outside"), (dict(v=59), "station limits"),
+                               (dict(i=56.1), "station limits"), (dict(i=55), "station limits")):
+            with self.subTest(change=change):
+                self.cycle.load.read.return_value = replace(self.sample, unreg=True, **change)
+                with self.assertRaisesRegex(station.CycleAbort, reason):
+                    self.settle()
+                self.cycle.stop.wait.assert_not_called()
+
+    def test_stop_while_unregulated(self):
+        from dataclasses import replace
+        self.cycle.load.read.return_value = replace(self.sample, unreg=True)
+        self.cycle.stop.wait.side_effect = lambda _: setattr(self.cycle.stop.is_set, "return_value", True)
+        with self.assertRaisesRegex(station.CycleAbort, "Stopped by the operator"):
+            self.settle()
+        self.assertEqual(self.cycle.load.read.call_count, 1)
+
+
 class TestStation(unittest.TestCase):
     def setUp(self):
         pin = patch.object(station, "PIN", hashlib.sha256(CODE.encode()).hexdigest())
@@ -314,7 +393,9 @@ class Test16S(unittest.TestCase):
         self.assertEqual(float(row["Point 2 AC min V"]), 230)
         self.assertEqual(row["Voltage tolerance V"], "0.6")
         self.assertEqual(row["Current tolerance A"], "1.5")
-        self.assertEqual(row["60 A request (A)"], "Not run")
+        self.assertEqual(row["60 A request (A)"], "BLOCKED")
+        self.assertEqual(float(row["Point 1 min V"]), 52.4)
+        self.assertEqual(float(row["Point 2 max A"]), 51.5)
         self.assertTrue(row["Point 2 Estimated efficiency % (PF 1)"])
         dest = self.b.tmp / "report.html"
         svc.export_summary(self.session.id, dest)

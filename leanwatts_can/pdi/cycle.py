@@ -412,7 +412,8 @@ class PdiCycle:
             if k:
                 self._transition55()
             stable, peak, result = [], 0.0, None
-            end = self.clock() + 120
+            timeout = getattr(r, f"point{k+1}_s", 120)
+            end = self.clock() + timeout
             while self.clock() < end:
                 t = self.take(True, v)
                 self.check(t["v"] >= 45, "Low voltage during CV")
@@ -420,15 +421,22 @@ class PdiCycle:
                 result = self.cv_window(stable, t, v, self.max_a)
                 if result["ok"] and self.clock() <= end and (result["mean"] > r.peak_min or end - self.clock() <= 5):
                     break
-                self.sleep(PERIOD)
+                self.sleep(self.point_delay(t, PERIOD))
             self.check(bool(result and result["ok"]) and self.clock() <= end,
-                       f"No stable current at {v} V in 120 s; peak {peak:.2f} A")
+                       f"No stable current at {v} V in {timeout:g} s; peak {peak:.2f} A")
             for q in stable:
                 q["stable"] = True
                 q["point"] = k + 1
                 q["accepted_mean"] = result["mean"]
             self.on_phase(name, "done")
+            self.point_accepted(k + 1, stable)
         self.finish_points()
+
+    def point_delay(self, row, period):
+        return period
+
+    def point_accepted(self, number, stable):
+        """Called after the five stable rows have been marked, before changing the load."""
 
     def finish_points(self):
         o, r = self.out, self.r

@@ -366,7 +366,7 @@ def open_for_page(page, row=None):
     if row < 0 or table.item(row, 2) is None or session is None:
         page.set_banner("Select a serial in the list first, then press Details.")
         return None
-    serial = table.item(row, 2).text()
+    serial = table.item(row, 2).data(Qt.ItemDataRole.UserRole) or table.item(row, 2).text()
     akasa = table.item(row, 1).text() if table.item(row, 1) else ""
     if serial in ("", "—"):
         serial = akasa

@@ -42,6 +42,15 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.20
+- BAXY shows live DC before analyzer logging, step results and local completion times.
+- Recipe steps follow the test sequence. Each operating point has its own voltage
+  and current ranges. Existing recipes inherit their previous grading limits.
+- A temporary Maynuo UNREG indication during reduction resets confirmation.
+  Fresh CAN and two regulated readings are required before the deadline.
+- AFT includes protection checkpoints. Unavailable checks leave AFT incomplete.
+  The standard station driver does not apply a short or send 60 A or 60 V.
+
 WHAT IS NEW IN 1.2.19
 - BAXY 16S: select and save 53 V, 55 A and 57 V, 50 A in Load + EIC.
   Existing recipes remain unchanged. Check bench ratings and supervise validation.

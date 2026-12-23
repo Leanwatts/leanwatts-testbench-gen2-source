@@ -21,44 +21,72 @@ STEPS = (
     ("1  CAN + EIC", "Check the adapter, Maynuo and EIC. START at up to 5 A with the load OFF. "
      "Verify all three CAN IDs, firmware and the scanned OEM serial.", (
         ("index", "CAN adapter index", 0, 0, 31, 1),
+        ("identity_s", "CAN identification timeout (s)", 12, 5, 12, 1),
         ("firmware", "Expected firmware", EXPECTED_FIRMWARE, 0, 255, 1),
         ("request_v", "START voltage / OCV target (V)", 58.4, 51, 58.4, 0.1),
         ("trip_v", "Voltage trip (V)", 59, 52, 59, 0.1),
+        ("maximum", "Maximum measured current (A)", 12, 1, 56, 0.1),
+        ("max_w", "Maximum DC power (W)", 710, 50, 3100, 1),
+        ("minimum", "Stable current floor (A)", 8, 0.1, 55, 0.1),
     )),
-    ("2  OCV", "Keep the load OFF until the voltage stabilizes. The voltage tolerance also applies at both load points.", (
+    ("2  OCV", "Keep the load OFF until the voltage stabilizes. OCV and transition limits are separate from the two grading ranges.", (
         ("count", "Stable OCV readings", 5, 5, 10, 1),
         ("band", "Maximum spread (V)", 0.05, 0.01, 0.2, 0.01),
         ("timeout", "OCV timeout (s)", 120, 30, 240, 1),
-        ("voltage_tolerance", "Voltage tolerance (+/- V)", 1, 0.1, 2, 0.1),
+        ("voltage_tolerance", "OCV and transition tolerance (± V)", 1, 0.1, 2, 0.1),
     )),
     ("3  SOC", "Watch both percentages on the charger LCD. The station checks each CAN echo. "
      "Confirm the display after shutdown.", (
         ("soc1", "First display (%)", 25, 0, 100, 1),
         ("soc2", "Second display (%)", 75, 0, 100, 1),
+        ("soc_s", "Timeout per SOC echo (s)", 8, 3, 8, 1),
     )),
-    ("4  Load + EIC", "Verify both setpoints. Average five stable readings at each point with paired EIC power, PF "
-     "and estimated efficiency at assumed PF 1.00. Maximum command 55 A.", (
+    ("4  Point 1", "Average five stable readings. Grade voltage and current independently. EIC efficiency assumes PF 1.", (
         ("cv1", "Setpoint 1 voltage (V)", 52, 50, 55, 0.1),
         ("current", "Setpoint 1 current (A)", 10, 1, 55, 0.1),
+        ("v1_min", "Minimum voltage (V)", 51, 45, 59, 0.1),
+        ("v1_max", "Maximum voltage (V)", 53, 45, 59, 0.1),
+        ("a1_min", "Minimum current (A)", 8, 0.1, 56, 0.1),
+        ("a1_max", "Maximum current (A)", 12, 0.1, 56, 0.1),
+        ("point1_s", "Point 1 timeout (s)", 120, 10, 120, 1),
+    )),
+    ("5  Short + limit", "At rated load, verify short shutdown and recovery, then 60 A request with output ON at 55 A. "
+     "Requires a qualified station driver. A blocked test leaves AFT incomplete.", (
+        ("short_s", "Maximum short duration (s)", 3, 0.1, 3, 0.1),
+        ("recovery_s", "Maximum recovery time (s)", 6, 0.1, 30, 0.1),
+        ("zero_a", "Zero threshold for short and cutoff (A)", 0.05, 0.01, 0.5, 0.01),
+        ("clamp_min", "Minimum limited output (A)", 53, 53, 55, 0.1),
+        ("clamp_max", "Maximum limited output (A)", 55, 53, 55, 0.1),
+    )),
+    ("6  Point 2", "Reduce current before raising voltage. Grade the second five-reading average independently.", (
         ("cv2", "Setpoint 2 voltage (V)", 54, 51, 57, 0.1),
         ("current2", "Setpoint 2 current (A)", 0, 0, 55, 0.1),
-        ("minimum", "Minimum stable current (A)", 8, 0.1, 55, 0.1),
-        ("maximum", "Maximum measured current (A)", 12, 1, 56, 0.1),
-        ("max_w", "Maximum DC power (W)", 710, 50, 3100, 1),
-        ("current_tolerance", "Current tolerance (+/- A)", 2, 0.1, 5, 0.1),
+        ("v2_min", "Minimum voltage (V)", 53, 45, 59, 0.1),
+        ("v2_max", "Maximum voltage (V)", 55, 45, 59, 0.1),
+        ("a2_min", "Minimum current (A)", 8, 0.1, 56, 0.1),
+        ("a2_max", "Maximum current (A)", 12, 0.1, 56, 0.1),
+        ("point2_s", "Point 2 timeout (s)", 120, 10, 120, 1),
     )),
-    ("5  Unload", "Keep CV active. Verify each lower CAN current before load OFF. Steps at or above the request are skipped.", (
+    ("7  Unload", "Keep CV active. Verify each lower CAN current before load OFF. Steps at or above the request are skipped.", (
         ("down1", "First reduction (A)", 40, 8, 50, 1),
         ("down2", "Second reduction (A)", 25, 7, 45, 1),
         ("down3", "Third reduction (A)", 10, 6, 40, 1),
         ("down4", "Final current (A)", 5, 3, 5, 1),
+        ("current_tolerance", "Transition and unload tolerance (± A, capped at 2)", 2, 0.1, 5, 0.1),
         ("down_s", "Timeout per step (s)", 8, 4, 15, 1),
     )),
-    ("6  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
+    ("8  Voltage + cutoff", "Verify shutdown at 60 V request and CV, then sweep CV from 58.3 V in 0.1 V steps. "
+     "Require five stable readings below the zero threshold. The station voltage trip always applies.", (
+        ("max_voltage", "Maximum regulated voltage (V)", 58.6, 58.3, 58.9, 0.1),
+        ("cutoff_low", "Minimum cutoff voltage (V)", 58.3, 58.0, 58.8, 0.1),
+        ("cutoff_high", "Maximum cutoff voltage (V)", 58.6, 58.3, 58.9, 0.1),
+    )),
+    ("9  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
      "Restart once at up to 5 A only after five readings at or below 0.1 V. "
      "Repeat STOP and verify output, input OFF and local control.", (
         ("pause_s", "CAN pause (s)", 15, 5, 30, 1),
         ("decay_s", "Extra discharge time (s)", 5, 1, 12, 1),
+        ("restart_s", "Restart timeout (s)", 15, 5, 15, 1),
     )),
 )
 FIELDS = tuple(field for _, _, group in STEPS for field in group)
@@ -80,6 +108,27 @@ class CanRecipe(Recipe):
     max_w: int = 710
     soc1: int = 25
     soc2: int = 75
+    v1_min: float = 51
+    v1_max: float = 53
+    a1_min: float = 8
+    a1_max: float = 12
+    v2_min: float = 53
+    v2_max: float = 55
+    a2_min: float = 8
+    a2_max: float = 12
+    clamp_min: float = 53
+    clamp_max: float = 55
+    identity_s: int = 12
+    soc_s: int = 8
+    point1_s: int = 120
+    point2_s: int = 120
+    restart_s: int = 15
+    short_s: float = 3
+    recovery_s: float = 6
+    zero_a: float = 0.05
+    max_voltage: float = 58.6
+    cutoff_low: float = 58.3
+    cutoff_high: float = 58.6
     down1: int = 40
     down2: int = 25
     down3: int = 10
@@ -99,6 +148,9 @@ class CanRecipe(Recipe):
     def setpoints(self):
         return (f"Setpoint 1  {self.cv1:g} V, {self.current:g} A   /   "
                 f"Setpoint 2  {self.cv2:g} V, {self.second_current:g} A")
+
+    def bounds(self, n):
+        return tuple(getattr(self, f"{unit}{n}_{edge}") for unit in ("v", "a") for edge in ("min", "max"))
 
     def to_dict(self):
         return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, **{k: getattr(self, k) for k, *_ in FIELDS}}
@@ -120,6 +172,17 @@ class CanRecipe(Recipe):
             if type(x) not in (int, float) or not lo <= x <= hi or abs(round(x / step) - x / step) > 1e-6:
                 raise ValueError(f"Check {label}")
             values[k] = int(x) if step == 1 else x
+        # Migrate old recipes by intersecting their tolerances with station limits.
+        for n in (1, 2):
+            amps = values["current"] if n == 1 else values["current2"] or values["current"]
+            for unit, target, spread, low, high in (
+                ("v", values[f"cv{n}"], values["voltage_tolerance"], 45, values["trip_v"]),
+                ("a", amps, values["current_tolerance"], values["minimum"], values["maximum"]),
+            ):
+                for edge, bound in (("min", max(low, target-spread)), ("max", min(high, target+spread))):
+                    key = f"{unit}{n}_{edge}"
+                    if key not in data:
+                        values[key] = round(bound, 6)
         r = cls(**values, peak_min=values["minimum"] - 0.000001)
         if not 50 <= r.cv1 < r.cv2 < r.request_v < r.trip_v <= 59:
             raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
@@ -131,6 +194,14 @@ class CanRecipe(Recipe):
             raise ValueError("Limit the second setpoint to 50 A above 55.5 V.")
         if max(r.cv1 * r.current, r.cv2 * r.second_current) > r.max_w:
             raise ValueError("The requested load exceeds the DC power limit.")
+        for n, cv, amps in ((1, r.cv1, r.current), (2, r.cv2, r.second_current)):
+            vl, vh, al, ah = r.bounds(n)
+            if not vl <= cv <= vh <= r.trip_v or not r.minimum <= al <= amps <= ah <= r.maximum:
+                raise ValueError(f"Point {n} ranges must contain the setpoints and stay within station limits.")
+        if r.clamp_min > r.clamp_max:
+            raise ValueError("Check current limiting range.")
+        if r.cutoff_low > r.cutoff_high:
+            raise ValueError("Check the cutoff voltage range.")
         if r.soc1 == r.soc2:
             raise ValueError("Use two different SOC values to check the display.")
         return r
@@ -153,7 +224,7 @@ class CanInspection(PdiService):
     sections = tuple((title, tuple(f[0] for f in fields)) for title, _, fields in STEPS)
     instructions = tuple(note for _, note, _ in STEPS)
     required_limits = ()
-    description = "BAXY 16S   /   CAN and EIC   /   OCV   /   SOC   /   Two CV points   /   Timeout, restart and STOP"
+    description = "BAXY 16S   /   Follow the numbered steps. Each test saves its own settings."
 
     def __init__(self, data_dir, *, monitor_factory=None, load_factory=StationLoad.for_port, **kwargs):
         super().__init__(data_dir, load_factory=load_factory, **kwargs)
@@ -202,6 +273,11 @@ class CanInspection(PdiService):
         info = det["can"] = getattr(outcome, "station", {})
         det["endpoint"] = "CAN STOP" if info.get("stopped") else "UNVERIFIED"
         det["cutoff_source"] = None
+        det["protection"] = info.get("protection", {})
+        det["aft_steps"] = info.get("aft_steps", {})
+        if det["protection"].get("cutoff", {}).get("cutoff_v") is not None:
+            meas["cutoff_v"] = det["protection"]["cutoff"]["cutoff_v"]
+            det["cutoff_source"] = "Last stable loaded voltage before verified cutoff"
         meas["max_power_w"] = max((q["power"] for q in outcome.rows if q.get("on") and q.get("power") is not None), default=None)
         det["assumed_pf"] = 1.0
         for n, key in enumerate(("53", "55"), 1):
@@ -227,24 +303,34 @@ class CanInspection(PdiService):
                 samples = [q for q in outcome.rows if q.get("stable") and q.get("point") == point]
                 if len(samples) != 5:
                     reasons.append(f"Point {point} requires five stable DC readings")
+        failures = [key for key, entry in det["aft_steps"].items() if entry.get("state") == "FAIL"]
+        if failures:
+            reasons.extend(f"{key} failed" for key in failures)
+            return Verdict("SIMULATION" if simulation else "FAIL", reasons)
         if outcome.status != "complete" or reasons:
             return Verdict("SIMULATION" if simulation else "REVIEW", reasons)
         if outcome.ocv is None or abs(outcome.ocv - recipe.request_v) > recipe.voltage_tolerance:
             reasons.append("Open-circuit voltage outside tolerance")
         for n, k in enumerate(("i53", "i55"), 1):
-            target = (recipe.cv1, recipe.cv2)[n-1]
+            vl, vh, al, ah = recipe.bounds(n)
             measured = (meas.get("v" + k[1:]) or {}).get("v")
-            if measured is None or abs(measured - target) > recipe.voltage_tolerance:
+            if measured is None or not vl <= round(measured, 9) <= vh:
                 reasons.append(f"Point {n} voltage outside tolerance")
-            amps = recipe.current if n == 1 else recipe.second_current
-            if det.get(k) is not None and abs(det[k] - amps) > recipe.current_tolerance:
+            if det.get(k) is not None and not al <= round(det[k], 9) <= ah:
                 reasons.append(f"Point {n} current outside tolerance")
-            if det.get(k) is None or not recipe.minimum <= det[k] <= recipe.maximum:
+            if det.get(k) is None or not recipe.minimum <= round(det[k], 9) <= recipe.maximum:
                 reasons.append(f"Point {n} outside current limits")
         return Verdict("SIMULATION" if simulation else "FAIL" if reasons else "PASS", reasons)
 
     def save_recipe(self, values):
-        recipe = CanRecipe.parse({**self.recipe().to_dict(), **values})
+        data = self.recipe().to_dict()
+        # Old callers update targets without providing bounds. Preserve explicitly saved ranges otherwise.
+        for n in (1, 2):
+            for unit, keys in (("v", {f"cv{n}"}), ("a", {"current", "current2", "minimum", "maximum"})):
+                if keys.intersection(values):
+                    for edge in ("min", "max"):
+                        data.pop(f"{unit}{n}_{edge}", None)
+        recipe = CanRecipe.parse({**data, **values})
         self.store.db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('baxy',?)", (json.dumps(recipe.to_dict()),))
         return recipe
 
@@ -280,6 +366,12 @@ class CanInspection(PdiService):
                        "Point 1 estimated input W", "Point 2 estimated input W"])
         header.extend(["Setpoint 1 A", "Setpoint 2 A", "Peak CAN V", "Peak load V"])
         header.extend(["Point 1 AC min V", "Point 1 AC max V", "Point 2 AC min V", "Point 2 AC max V"])
+        extra = [("Point " + str(n) + " " + edge + " " + unit.upper(), f"{unit}{n}_{edge}")
+                 for n in (1, 2) for unit in ("v", "a") for edge in ("min", "max")]
+        extra.extend((label, k) for k, label, *_ in FIELDS if k in
+                     ("identity_s", "soc_s", "point1_s", "point2_s", "restart_s",
+                      "short_s", "recovery_s", "zero_a", "clamp_min", "clamp_max", "max_voltage", "cutoff_low", "cutoff_high"))
+        header.extend(label for label, _ in extra)
         header.extend(COLUMNS)
         report = [header]
         for a in exports.latest_per_serial(rows):
@@ -313,5 +405,5 @@ class CanInspection(PdiService):
                                  can.get("peak_v"), can.get("load_peak_v"),
                                  *((m.get(k) or {}).get(field) for k in ("v53", "v55")
                                    for field in ("ac_min_v", "ac_max_v"))]
-                          + report_values(d.get("protection") or {}))
+                          + [r.get(k) for _, k in extra] + report_values(d.get("protection") or {}))
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")
