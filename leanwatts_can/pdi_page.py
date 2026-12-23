@@ -15,7 +15,7 @@ from datetime import datetime
 from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt, Signal
 import time
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QDialog, QGridLayout, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QCheckBox, QComboBox, QDateEdit, QDialog, QGridLayout, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QInputDialog, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QSizePolicy, QListWidget, QTabBar, QTabWidget, QSpinBox, QStyle, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
@@ -140,7 +140,7 @@ class RecipeDialog(QDialog):
                 def show_plan():
                     steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
                     QMessageBox.information(self, "AFT qualification plan",
-                                            steps + "\n\nProtection checks require a qualified driver. Blocked checks leave AFT incomplete. "
+                                            steps + "\n\nChoose protection tests in steps 5 and 8. Skipped or blocked checks leave AFT incomplete. "
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
@@ -171,7 +171,14 @@ class RecipeDialog(QDialog):
             self.power = caption()
             body.addWidget(self.power)
         self.spins = {}
+        self.checks = {}
         for key, label, default, low, high, step in self.fields:
+            if type(default) is bool:
+                box = self.checks[key] = QCheckBox(label)
+                box.setChecked(current.get(key, default))
+                box.setToolTip("Clear to skip this test for future attempts. AFT will be incomplete.")
+                self.forms.get(key, form).addRow(box)
+                continue
             spin = QDoubleSpinBox()
             spin.setDecimals(0 if key == "count" else 3 if step < 0.01 else 2 if step < 0.1 else 1 if step < 1 else 0)
             spin.setRange(low, high)
@@ -189,6 +196,12 @@ class RecipeDialog(QDialog):
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
+            for key, fields in (("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
+                                ("run_clamp", ("clamp_min", "clamp_max")),
+                                ("run_voltage", ("max_voltage",)), ("run_cutoff", ("cutoff_low", "cutoff_high"))):
+                for name in fields:
+                    self.spins[name].setEnabled(self.checks[key].isChecked())
+                    self.checks[key].toggled.connect(self.spins[name].setEnabled)
             self.spins["current2"].setSpecialValueText("Same as setpoint 1")
             self.point_preset = QPushButton("Use setpoints    53 V, 55 A    /    57 V, 50 A")
             def apply_preset():
@@ -254,13 +267,17 @@ class RecipeDialog(QDialog):
                   for key, spin in self.spins.items()}
         if self.sections:
             values["adapter"] = self.adapter.currentData()
+            values.update({k: box.isChecked() for k, box in self.checks.items()})
         return values
 
     def _defaults(self):
         if self.sections:
             self.adapter.setCurrentIndex(self.adapter.findData("waveshare"))
         for key, _label, default, *_ in self.fields:
-            self.spins[key].setValue(float(default))
+            if key in self.checks:
+                self.checks[key].setChecked(default)
+            else:
+                self.spins[key].setValue(float(default))
 
     def _save(self):
         try:
@@ -348,7 +365,11 @@ class PdiRecipesPage(QWidget):
                 display = firmware_label(saved)
             if self.page.variant == "baxy" and key == "current2" and not saved:
                 display = "Same as setpoint 1"
-            for column, value in enumerate((label, display, f"{low:g} – {high:g}")):
+            limits = f"{low:g} – {high:g}"
+            if type(default) is bool:
+                display = "Enabled" if saved else "Skip"
+                limits = "Run or skip"
+            for column, value in enumerate((label, display, limits)):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
     def _edit(self):

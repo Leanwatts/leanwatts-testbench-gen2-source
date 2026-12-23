@@ -42,6 +42,14 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.22
+- BAXY recipe step 5 can skip Short and recovery or current limiting. Step 8
+  can skip voltage limiting or cutoff. Clear the relevant checkbox and save.
+  All default to enabled. Skipped tests leave AFT incomplete. Electrical trips,
+  controlled unloading and verified shutdown remain mandatory.
+- PDI report archive support queues supported files for Ops, including existing
+  reports. Local copies remain on the station. Check archive status in Test reports.
+
 WHAT IS NEW IN 1.2.21
 - BAXY short and recovery CAN timeout is editable from 1.5 to 5 s (default 5 s).
   Short shutdown threshold is separately adjustable up to 1.00 A. Check recipe

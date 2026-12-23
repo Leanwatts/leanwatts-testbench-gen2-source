@@ -416,6 +416,26 @@ class Test16S(unittest.TestCase):
         self.assertIn("Point 2 AC W", rows[0])
         self.assertIn("Restart verified", rows[0])
 
+    def test_disabled_protections_keep_both_points_unload_and_verified_stop(self):
+        svc = self.b.svc
+        svc.save_recipe(dict(svc.operating_preset, run_short=False, run_clamp=False,
+                             run_voltage=False, run_cutoff=False))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+        result = self.attempt()
+        steps = result.details["aft_steps"]
+        for key in ("short", "clamp", "voltage", "cutoff"):
+            self.assertEqual(steps[key]["state"], "SKIPPED")
+        for key in ("point1", "point2", "unload", "off", "timeout", "restart", "stop", "local"):
+            self.assertEqual(steps[key]["state"], "PASS")
+        self.assertTrue(result.shutdown_verified)
+        svc.save_recipe(dict(run_short=True))
+        dest = self.b.tmp / "skipped.xlsx"
+        svc.export_summary(self.session.id, dest)
+        cells = report_cells(dest)
+        self.assertEqual(cells["C5"], "INCOMPLETE")
+        self.assertEqual(list(cells.values()).count("SKIPPED"), 5)
+        self.assertIn("Disabled in recipe", cells.values())
+
     def test_operating_setpoints(self):
         svc = self.b.svc
         self.assertEqual(svc.recipe().second_current, 10)

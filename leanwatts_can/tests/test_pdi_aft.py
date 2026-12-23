@@ -83,6 +83,29 @@ class AftTests(TestCase):
             with self.assertRaises(ValueError):
                 CanRecipe.parse({**legacy, **change})
 
+    def test_protection_switches_are_independent_and_do_not_contact_driver(self):
+        from leanwatts_can.pdi.aft import PROTECTIONS
+        from leanwatts_can.pdi.protection import report_values
+        for key in PROTECTIONS:
+            field = "run_" + key
+            self.assertIs(self.r.to_dict()[field], True)
+            for bad in ("false", 0, None):
+                with self.assertRaises(ValueError):
+                    CanRecipe.parse({field: bad})
+            self.cycle.r = CanRecipe.parse({**self.r.to_dict(), field: False})
+            self.assertEqual(CanRecipe.parse(self.cycle.r.to_dict()), self.cycle.r)
+            self.cycle.load.aft_driver = Mock()
+            protection_step(self.cycle, key)
+            self.assertFalse(self.cycle.load.aft_driver.mock_calls)
+            self.cycle.aft.assert_called_with(key, "SKIPPED", "Disabled in recipe")
+            self.cycle.load.aft_driver = self.driver
+            for other in PROTECTIONS:
+                if other != key:
+                    protection_step(self.cycle, other)
+                    self.assertEqual(self.cycle.out.station["protection"][other]["status"], "PASS")
+            self.assertIn("SKIPPED", report_values(self.cycle.out.station["protection"]))
+            self.assertEqual(verdict(dict(result="PASS", details=self.cycle.out.station)), "INCOMPLETE")
+
     def test_all_checkpoints_with_simulated_station_driver(self):
         keys = [k for k, _, _ in plan(self.r)]
         self.assertEqual(keys[4:11], ["point1", "short", "clamp", "point2", "unload", "voltage", "cutoff"])

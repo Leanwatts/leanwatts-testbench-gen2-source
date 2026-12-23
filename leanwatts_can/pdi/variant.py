@@ -50,12 +50,14 @@ STEPS = (
         ("a1_max", "Maximum current (A)", 12, 0.1, 56, 0.1),
         ("point1_s", "Point 1 timeout (s)", 120, 10, 120, 1),
     )),
-    ("5  Short + limit", "At rated load, verify short shutdown and recovery, then 60 A request with output ON at 55 A. "
-     "Maynuo returns to CV on a PC command. The 60 A check requires a compatible bridge.", (
+    ("5  Short + limit", "Clear a test to skip it. Skipped tests leave AFT incomplete. "
+     "The 60 A check requires a compatible bridge. Electrical trips always apply.", (
+        ("run_short", "Run short circuit and recovery", True, 0, 1, 1),
         ("short_s", "Maximum short duration (s)", 3, 0.1, 3, 0.1),
         ("recovery_s", "Maximum recovery time (s)", 6, 0.1, 30, 0.1),
         ("short_can_s", "Short and recovery CAN timeout (s)", 5, 1.5, 5, 0.1),
         ("short_zero_a", "Short shutdown threshold (A)", 0.05, 0.01, 1, 0.01),
+        ("run_clamp", "Run current limiting test", True, 0, 1, 1),
         ("clamp_min", "Minimum limited output (A)", 53, 53, 55, 0.1),
         ("clamp_max", "Maximum limited output (A)", 55, 53, 55, 0.1),
     )),
@@ -76,8 +78,10 @@ STEPS = (
         ("current_tolerance", "Transition and unload tolerance (± A, capped at 2)", 2, 0.1, 5, 0.1),
         ("down_s", "Timeout per step (s)", 8, 4, 15, 1),
     )),
-    ("8  Voltage + cutoff", "Verify shutdown at 60 V request and CV, then sweep CV from 58.3 V in 0.1 V steps. "
-     "Require five stable readings below the zero threshold. The station voltage trip always applies.", (
+    ("8  Voltage + cutoff", "Clear a test to skip it. Skipped tests leave AFT incomplete. "
+     "The station voltage trip always applies.", (
+        ("run_voltage", "Run voltage limiting test", True, 0, 1, 1),
+        ("run_cutoff", "Run voltage cutoff test", True, 0, 1, 1),
         ("zero_a", "Voltage and cutoff zero threshold (A)", 0.05, 0.01, 0.5, 0.01),
         ("max_voltage", "Maximum regulated voltage (V)", 58.6, 58.3, 58.9, 0.1),
         ("cutoff_low", "Minimum cutoff voltage (V)", 58.3, 58.0, 58.8, 0.1),
@@ -126,6 +130,10 @@ class CanRecipe(Recipe):
     point2_s: int = 120
     restart_s: int = 15
     short_s: float = 3
+    run_short: bool = True
+    run_clamp: bool = True
+    run_voltage: bool = True
+    run_cutoff: bool = True
     short_can_s: float = 5
     short_zero_a: float = 0.05
     recovery_s: float = 6
@@ -176,6 +184,11 @@ class CanRecipe(Recipe):
         values = {"adapter": adapter}
         for k, label, default, lo, hi, step in FIELDS:
             x = data.get(k, default)
+            if type(default) is bool:
+                if type(x) is not bool:
+                    raise ValueError(f"Check {label}")
+                values[k] = x
+                continue
             if type(x) not in (int, float) or not lo <= x <= hi or abs(round(x / step) - x / step) > 1e-6:
                 raise ValueError(f"Check {label}")
             values[k] = int(x) if step == 1 else x

@@ -81,6 +81,8 @@ class AftLive(QWidget):
                 if col == 3:
                     item.setForeground(QColor(theme.MUTED))
                 self.grid.setItem(i, col, item)
+            if getattr(recipe, "run_" + key, True) is False:
+                self.update_step(key, "SKIPPED", "Disabled in recipe")
             if key in ("point1", "point2"):
                 vl, vh, al, ah = recipe.bounds(int(key[-1]))
                 self.grid.item(i, 1).setToolTip(f"{spec}   /   {vl:g}–{vh:g} V, {al:g}–{ah:g} A")
@@ -91,7 +93,7 @@ class AftLive(QWidget):
             return
         i = self.index[key]
         color = {"RUNNING": theme.INFO, "PASS": theme.SUCCESS, "FAIL": theme.DANGER,
-                 "REVIEW": theme.WARNING, "BLOCKED": theme.WARNING}.get(state, theme.MUTED)
+                 "REVIEW": theme.WARNING, "BLOCKED": theme.WARNING, "SKIPPED": theme.WARNING}.get(state, theme.MUTED)
         for col in range(4):
             item = self.grid.item(i, col)
             item.setBackground(QColor(theme.BORDER_INPUT if state == "RUNNING" else
