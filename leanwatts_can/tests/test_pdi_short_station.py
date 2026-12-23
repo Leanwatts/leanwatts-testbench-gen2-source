@@ -124,6 +124,17 @@ class TestShortStation(TestCase):
         self.assertEqual(list(cycle.out.station["aft_steps"]), ["point1", "short", "clamp", "point2"])
         self.assertEqual(cycle.out.station["protection"]["clamp"]["status"], "BLOCKED")
 
+    def test_disabled_short_never_commands_load_and_advances_to_point_two(self):
+        from dataclasses import replace
+        cycle = self.direct_cycle()
+        cycle.r = replace(cycle.r, run_short=False)
+        cycle.point_accepted(1, [{"v": 53, "i": 55}] * 5)
+        self.assertEqual(self.commands(), [])
+        self.assertFalse(cycle.worker.rx.short_check.is_set())
+        self.assertEqual(cycle.out.station["protection"]["short"]["status"], "SKIPPED")
+        self.assertEqual(cycle.out.station["aft_steps"]["point2"]["state"], "RUNNING")
+        self.assertEqual(cycle.out.station["protection"]["clamp"]["status"], "BLOCKED")
+
     def test_failed_baseline_never_shorts(self):
         cycle = self.direct_cycle()
         cycle.point_accepted(1, [{"v": 53, "i": 50}] * 5)

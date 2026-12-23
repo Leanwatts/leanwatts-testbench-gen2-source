@@ -82,10 +82,16 @@ class PdiGuiTests(unittest.TestCase):
         self.assertIn("540 W", editor.power.text())
         self.assertIn("6.6 (0x42)", editor.spins["firmware"].text())
         self.assertEqual(editor.values()["firmware"], 66)
+        self.assertEqual(set(editor.checks), {"run_short", "run_clamp", "run_voltage", "run_cutoff"})
+        editor.checks["run_short"].click()
+        self.assertFalse(editor.spins["short_can_s"].isEnabled())
+        self.assertTrue(editor.spins["clamp_max"].isEnabled())
         editor.point_preset.click()
+        self.assertIs(editor.values()["run_short"], False)
         for value in ("53 V, 55 A", "57 V, 50 A", "2,915 W", "2,850 W"):
             self.assertIn(value, editor.power.text())
         editor._defaults()
+        self.assertTrue(all(box.isChecked() for box in editor.checks.values()))
         with self.assertRaisesRegex(ValueError, "Review and save"):
             svc.validate_run()
         editor.spins["minimum"].setValue(11)

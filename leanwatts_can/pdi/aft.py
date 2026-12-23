@@ -8,6 +8,8 @@ from .protection import Limits, short_recovery, current_limit, voltage_limit, cu
 from .summary import paired_estimate, point_estimate
 
 PROTECTIONS = ("short", "clamp", "voltage", "cutoff")
+TEST_NAMES = {"short": "short circuit", "clamp": "current limiting",
+              "voltage": "voltage limiting", "cutoff": "voltage cutoff"}
 BLOCKED = {"short": "Timed short unavailable", "clamp": "Bridge limit 55 A",
            "voltage": "Bridge limit 58.4 V", "cutoff": "60 V request unavailable"}
 
@@ -124,6 +126,11 @@ def protection_step(cycle, key):
     """Run only with an interlocked station driver. Never accept an imported capture as a live result."""
     r = cycle.r
     evidence = cycle.out.station.setdefault("protection", {})
+    if getattr(r, "run_" + key) is False:
+        cycle.guard()
+        evidence[key] = {"status": "SKIPPED", "reason": "Disabled in recipe"}
+        cycle.aft(key, "SKIPPED", "Disabled in recipe")
+        return
     driver = getattr(cycle.load, "aft_driver", None)
     blocked = BLOCKED[key]
     if (r.cv1, r.current, r.cv2, r.second_current, r.request_v) != (53, 55, 57, 50, 58.4):

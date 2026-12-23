@@ -22,6 +22,12 @@ In 1.2.20 the commissioned BAXY 16S station (Maynuo model 140, firmware 42) auto
 
 The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
+## Version 1.2.22
+
+In Recipes, open Edit recipe. Clear **Run short circuit and recovery** in step 5 and save to continue from Point 1 without a Short command. Step 5 also controls current limiting. Step 8 controls voltage limiting and voltage cutoff. All four tests start enabled for older recipes and after Restore Defaults. The rated preset preserves your choices.
+
+An intentionally omitted test shows SKIPPED. A test that lacks the required equipment shows BLOCKED. Either leaves AFT INCOMPLETE if the basic checks pass. A failed active test still stops the sequence. Equipment checks, electrical trips, controlled unloading and final shutdown verification remain mandatory.
+
 ## Version 1.2.21
 
 In recipe step 5, set the CAN message timeout for Short and recovery (1.5–5 s, default 5 s) and the short shutdown threshold (0.01–1.00 A, default 0.05 A). Older recipes inherit their saved shutdown threshold. Step 8 controls voltage cutoff separately. Identification, baseline, other operating points and the deliberate CAN pause keep their previous timing.

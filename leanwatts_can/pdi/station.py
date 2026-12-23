@@ -9,7 +9,7 @@ from time import monotonic
 from .cycle import PdiCycle, CycleAbort
 from .eic import EicError
 from .summary import firmware_label, firmware_hex, unity_estimate
-from .aft import point_result, protection_step
+from .aft import TEST_NAMES, point_result, protection_step
 from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
@@ -488,8 +488,11 @@ class StationCycle(PdiCycle):
             if w.rx.p.soc_id is not None:
                 r = self.r
                 short_notice = ""
-                if (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
-                    short_notice = (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
+                skipped = [name for key, name in TEST_NAMES.items() if not getattr(r, "run_" + key)]
+                if skipped:
+                    short_notice = "Skipping " + ", ".join(skipped) + ". AFT will be incomplete. "
+                if r.run_short and (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
+                    short_notice += (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
                                     f"Short CAN timeout {r.short_can_s:g} s, shutdown at ≤ {r.short_zero_a:g} A. "
                                     "Return to CV depends on PC communication. ")
                 self.check(self.explicit_prompt and self.on_prompt(

@@ -72,6 +72,20 @@ class WiringTests(unittest.TestCase):
         self.assertEqual([c for c in self.client.calls if c[0] == "report"], [("report", WO)])
         self.assertIs(self.w.pdi_controller.session, session)
 
+    def test_the_archive_starts_only_with_the_real_app_and_hears_of_a_finished_session(self):
+        service = self.w.archive_service
+        self.assertFalse(service._timer.isActive())
+        reports = self.w.data_dir / "reports"
+        self.start_session()
+        self.w.pdi_controller.service.reports_dir = reports
+        with patch.object(service.archiver, "request") as asked:
+            self.w.pdi_controller.end_session()
+        asked.assert_called_once_with(str(reports / WO))
+        self.assertIsNone(self.w.pdi_controller.session)
+        service.paused_message = "x"
+        self.w._dashboard_saved()
+        self.assertEqual(service.paused_message, "")
+
     def test_no_link_when_the_results_do_not_reach_ops(self):
         self.w.gen1_card.click()
         self.w.pdi_controller.open_session(mode="individual", operator=OP)

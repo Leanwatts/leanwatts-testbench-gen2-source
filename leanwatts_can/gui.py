@@ -5,7 +5,7 @@ import copy
 import sys
 from datetime import datetime
 from pathlib import Path
-from PySide6.QtCore import QLockFile, QTimer, Qt
+from PySide6.QtCore import QLockFile, QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget)
@@ -37,7 +37,8 @@ from .auto_report import maybe_queue_report
 from .dashboard_settings import DashboardSettings
 from .dashboard_settings_page import DashboardSettingsPage
 from .outbox import Outbox
-from .outbox_service import OutboxService, PdiOutboxService
+from .outbox_service import ArchiveOutboxService, OutboxService, PdiOutboxService
+from .report_archive import ArchiveOutbox, ReportArchiver
 from .pdi_controller import PdiController
 from .pdi_page import PdiPage, PdiRecipesPage, PdiReportsPage
 from .test_reports_page import TestReportsPage
@@ -67,9 +68,16 @@ class CalibrationWindow(QMainWindow):
         self.pdi_outbox = Outbox(self.data_dir / "outbox_pdi")
         self.pdi_outbox_service = PdiOutboxService(self.pdi_outbox, self.dashboard_settings.client,
                                                    busy_check=self._update_busy)
+        self.archive_outbox = ArchiveOutbox(self.data_dir / "outbox_archive")
+        self.archive_service = ArchiveOutboxService(self.archive_outbox, self.dashboard_settings.client,
+            ReportArchiver(self._reports_root(), self.data_dir / "report_archive.json", self.archive_outbox,
+                           station_name=lambda: self.dashboard_settings.settings()["station_name"], tool_version=VERSION),
+            busy_check=self._update_busy)
         self._build()
         self.outbox_service.start()
         self.pdi_outbox_service.start()
+        if seed_bundled:    # the real start-up: a window built by a test never reads this PC's own reports
+            self.archive_service.start()
         # Only the real start-up (main) adds the bundled recipes; windows built by tests do not.
         self.recipes.load(preselect=seed_bundled_recipes(self.data_dir) if seed_bundled else ())
         self.history_page.refresh()
@@ -204,6 +212,10 @@ class CalibrationWindow(QMainWindow):
         page.session_work_order = self._session_work_order
         page.unsent_counts = lambda: tuple(sum(len(items(box)) for box in (self.outbox, self.pdi_outbox))
                                            for items in (lambda box: box.pending_items(), lambda box: box.dead_items()))
+        page.unsent_files = lambda: (len(self.archive_outbox.pending_items()),
+                                     len(self.archive_outbox.dead_items()) + self.archive_service.archiver.too_large())
+        self.archive_service.changed.connect(page.update_unsent)
+        self.pdi_controller.session_ended.connect(self.archive_service.request)
         page.bench_service = lambda: self.pdi_controller.service
         page.is_busy = self._run_active
         page.stop_run = self._stop_shortcut
@@ -409,15 +421,19 @@ class CalibrationWindow(QMainWindow):
     def _dashboard_saved(self):
         self.outbox_service.resume()
         self.pdi_outbox_service.resume()
+        self.archive_service.resume()
+
+    @staticmethod
+    def _reports_root():
+        docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        return (Path(docs) if docs else Path.home() / "Documents") / "Leanwatts" / "Gen-1 PDI" / "Reports"
 
     def _make_pdi_service(self):
         """Built on first use of the PDI tab. Instruments open only when a check or a test is started."""
         from .pdi.eic import EicAnalyzer
         from .pdi.load import MaynuoPdiLoad
         from .pdi.service import PdiService
-        from PySide6.QtCore import QStandardPaths
-        docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-        reports = (Path(docs) if docs else Path.home() / "Documents") / "Leanwatts" / "Gen-1 PDI" / "Reports"
+        reports = self._reports_root()
         if self.pdi_page.variant == "baxy":
             from .pdi.variant import CanInspection
             return CanInspection(self.data_dir / "pdi_baxy_4855", reports_dir=reports / "BAXY-CE-4855",
@@ -655,6 +671,7 @@ class CalibrationWindow(QMainWindow):
         self._closing = True
         self.outbox_service.stop()
         self.pdi_outbox_service.stop()
+        self.archive_service.stop()
         self.test_reports.dispose()
         self.pdi_page.dispose()
         self.dashboard_page.dispose()

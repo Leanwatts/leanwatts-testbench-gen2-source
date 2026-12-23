@@ -17,6 +17,8 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_TEST_REPORT_BYTES = 8 * 1024 * 1024   # one work order's report as JSON (a row per serial)
 MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024     # one PDF or CSV
+MAX_ARCHIVE_REQUEST_BYTES = 12 * 1024 * 1024  # one report file of at most 8 MiB, as base64
+ARCHIVE_TIMEOUT = 60
 DOWNLOAD_TIMEOUT = 45                     # the PDF of a long work order takes Ops a while
 API_PREFIX = "/api/v1/eol"
 USER_AGENT = "Leanwatts-Testbench-Gen2-EoL"
@@ -24,6 +26,7 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 _API_KEY = re.compile(r"[A-Za-z0-9_.\-]{16,256}")
 NOT_DEPLOYED_MESSAGE = "Ops cannot take debug reports yet. Save the report to a file instead."
 REPORTS_NOT_DEPLOYED_MESSAGE = "Ops needs an update for this page."
+ARCHIVE_NOT_DEPLOYED_MESSAGE = "Ops cannot take report files yet. They are kept and sent after Ops is updated."
 _ERROR_CODE = re.compile(r"[a-z_]{1,64}")
 
 
@@ -137,7 +140,7 @@ class DashboardClient:
         return "DashboardClient(" + self.base_url + ", key=<hidden>)"
 
     def _request(self, method, path, body=None, *, idempotency_key=None, extra_headers=None, status_errors=None,
-                 max_bytes=MAX_RESPONSE_BYTES):
+                 max_bytes=MAX_RESPONSE_BYTES, max_request=MAX_REQUEST_BYTES, timeout=None):
         """status_errors maps an HTTP status to (kind, message or None). None keeps the server's own short text.
         Used by the person sign-in calls, where 401 means a wrong password and not a refused bench key."""
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT, "X-API-Key": self._api_key}
@@ -145,13 +148,13 @@ class DashboardClient:
         data = None
         if body is not None:
             data = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-            if len(data) > MAX_REQUEST_BYTES:
+            if len(data) > max_request:
                 raise DashboardError("too_large", None, "The report is too large to send.")
             headers["Content-Type"] = "application/json"
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
         request = Request(self.base_url + API_PREFIX + path, data=data, headers=headers, method=method)
-        status, _headers, raw = self._exchange(request, status_errors=status_errors, max_bytes=max_bytes)
+        status, _headers, raw = self._exchange(request, status_errors=status_errors, max_bytes=max_bytes, timeout=timeout)
         if status not in (200, 201):
             raise DashboardError("server", status, "The dashboard sent an unexpected response.")
         try:
@@ -326,6 +329,24 @@ class DashboardClient:
     def serial_test_report_pdf(self, serial):
         path = "/serials/" + self._ref(serial, "serial number") + "/test-report/pdf"
         return self._report_call(self._download, path, "application/pdf")
+
+    # --- the long-term archive (asked by the owner, 2026-12-23). Ops keeps the files in Drive; the bench never does.
+    def post_archive_file(self, body, client_file_id):
+        """One report file. Idempotent by client_file_id. Any 404 or 405 means this Ops is older than the archive
+        (kind "not_deployed"): the file stays queued."""
+        if not isinstance(body, dict):
+            raise ValueError("The report file must be an object.")
+        if not isinstance(client_file_id, str) or not 8 <= len(client_file_id) <= 80:
+            raise ValueError("The report file needs a client file id of 8 to 80 characters.")
+        older = ("not_deployed", ARCHIVE_NOT_DEPLOYED_MESSAGE)
+        return self._request("POST", "/archive-files", dict(body, client_file_id=client_file_id),
+                             idempotency_key=client_file_id, status_errors={404: older, 405: older},
+                             max_request=MAX_ARCHIVE_REQUEST_BYTES, timeout=max(self._timeout, ARCHIVE_TIMEOUT))
+
+    def work_order_archive(self, ref):
+        """Where Ops keeps the report files of one work order: {"connected", "folder_url", "files"}."""
+        path = "/work-orders/" + self._ref(ref, "work order number") + "/archive"
+        return self._report_call(self._request, "GET", path)
 
     # --- debug reports
     def send_debug_report(self, bundle):

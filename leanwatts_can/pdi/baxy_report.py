@@ -3,6 +3,7 @@ from collections import Counter
 from html import escape
 
 from .exports import session_start_text, _pack_xlsx, _pdi_styles, _x
+from .aft import PROTECTIONS
 from .protection import COLUMNS, PROTECTION_SPEC, report_values
 from .summary import firmware_hex, firmware_version, point_estimate, _fin
 
@@ -51,7 +52,8 @@ def specification(recipe):
         ("SOC display and echo", f"{v('soc1')}% then {v('soc2')}%"),
         ("CAN timeout", f"{v('pause_s')} s pause, then restart"),
         ("Final STOP", "≤ 0.10 V for five readings"),
-        *checks,
+        *((label, "Disabled in recipe" if r.get("run_" + key) is False else value)
+          for key, (label, value) in zip(PROTECTIONS, checks)),
     )
 
 
