@@ -8,7 +8,8 @@ from time import monotonic
 
 from .cycle import PdiCycle, CycleAbort
 from .eic import EicError
-from .summary import firmware_label, unity_estimate
+from .summary import firmware_label, firmware_hex, unity_estimate
+from .aft import point_result, protection_step
 from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
@@ -238,7 +239,7 @@ class Session(Thread):
                     begin = due = now
                 if now - due > .5:
                     raise CycleAbort("Station watchdog timeout")
-                if not rx.info["verified"] and now-begin > 12:
+                if not rx.info["verified"] and now-begin > r.identity_s:
                     raise CycleAbort("Waiting for IDs, firmware and exact OEM serial timed out")
                 if now >= due:
                     if self.done.is_set() or self.cancel.is_set():
@@ -265,7 +266,7 @@ class Session(Thread):
                         self.at_recipe.set()
                     if self.check_soc.is_set() and not self.soc_done.is_set():
                         value = (r.soc1, r.soc2)[len(echoes)]
-                        if soc_start is not None and now-soc_start > 8:
+                        if soc_start is not None and now-soc_start > r.soc_s:
                             raise CycleAbort(f"No matching CAN echo for {value}% SOC")
                         if (soc_start is not None and now-soc_start >= 3 and rx.status_time > soc_start
                                 and rx.info.get("soc_echo") == value):
@@ -306,11 +307,41 @@ class StationCycle(PdiCycle):
             self.load.required = (self.r.maximum, 59, 3100)
         self.worker = Session(Receiver(profile, self.r, serial), factory, self.stop)
         self.out.station = self.worker.rx.info
+        self.on_aft = None
+        self.on_dc = None
+        if hasattr(self.load, "short_controller") and not hasattr(self.load, "aft_driver"):
+            from .short_station import ShortStation
+            self.load.aft_driver = ShortStation(self, self.load.short_controller)
+
+    def aft(self, key, state="RUNNING", value=""):
+        steps = self.out.station.setdefault("aft_steps", {})
+        steps[key] = {"state": state, "value": value}
+        if getattr(self, "on_aft", None) is not None:
+            self.on_aft(key, state, value)
+
+    def point_accepted(self, number, stable):
+        status, value = point_result(self.r, number, stable)
+        self.aft(f"point{number}", status, value)
+        if number == 1:
+            for key in ("short", "clamp"):
+                if status == "PASS":
+                    protection_step(self, key)
+                else:
+                    self.out.station.setdefault("protection", {})[key] = {
+                        "status": "BLOCKED", "reason": "Rated baseline failed"}
+                    self.aft(key, "BLOCKED", "Rated baseline failed")
+            self.aft("point2", value="Verifying transition")
 
     def run(self):
         result = super().run()
+        for key, entry in list(result.station.get("aft_steps", {}).items()):
+            if entry["state"] == "RUNNING":
+                self.aft(key, "REVIEW", result.why or "Interrupted")
         if not self.worker.attempted:
             return result
+        self.aft("off", "PASS" if result.off else "REVIEW", "Verified" if result.off else "Unverified")
+        self.aft("local", "PASS" if result.local else "REVIEW", "Local" if result.local else "Unverified")
+        self.aft("stop", value="Checking terminal voltage")
         # Silence after STOP never proves shutdown. Keep the CAN check and
         # independently verify the load terminals after the common OFF sequence.
         low = 0
@@ -331,6 +362,9 @@ class StationCycle(PdiCycle):
         info["output_low"] = low == 5
         info["stopped"] = bool(low == 5 and not self.worker.is_alive() and
                                (info.get("idle_reports") or info.get("stop_count", 0) >= 4))
+        final_v = info.get("final_v")
+        self.aft("stop", "PASS" if info["stopped"] else "REVIEW",
+                 f"{final_v:.3f} V" if final_v is not None else "No DC confirmation")
         if low < 5:
             result.status = "off_unverified"
             result.why = (result.why + " · " if result.why else "") + "Verify charger output independently"
@@ -339,8 +373,11 @@ class StationCycle(PdiCycle):
                 result.status, result.why = "stopped", "Final STOP unverified or cancelled"
             else:
                 self.on_phase("cutoff", "done")
+                self.aft("lcd", value="Operator confirmation")
                 info["lcd_confirmed"] = bool(self.on_prompt(
                     "station_lcd", f"Did the charger LCD show {self.r.soc1}% followed by {self.r.soc2}%?"))
+                self.aft("lcd", "PASS" if info["lcd_confirmed"] else "REVIEW",
+                         f"{self.r.soc1}% → {self.r.soc2}%" if info["lcd_confirmed"] else "Unconfirmed")
                 if not info["lcd_confirmed"]:
                     result.status, result.why = "stopped", "LCD display not confirmed"
         return result
@@ -355,10 +392,17 @@ class StationCycle(PdiCycle):
     def _read(self):
         self.guard()
         sample = super()._read()
+        self.check(sample.mode != "SHORT", "Unexpected Maynuo Short outside the protection phase")
         self.out.station["load_peak_v"] = max(sample.v, self.out.station.get("load_peak_v", 0))
         self.check(0 <= sample.v < self.r.trip_v and -.05 <= sample.i <= self.max_a
                    and sample.v * sample.i <= self.r.max_w, "Load outside station limits")
+        if getattr(self, "on_dc", None) is not None:
+            self.on_dc(sample.v, sample.i)
         return sample
+
+    def point_delay(self, row, period):
+        # EIC and logging time are part of the sample interval. Never poll in a catch-up loop.
+        return max(.05, period - max(0, self.clock() - row["t"]))
 
     def collect_ocv(self):
         w = self.worker
@@ -380,11 +424,17 @@ class StationCycle(PdiCycle):
             self.stop.wait(.05)
         self.guard()
         self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, OEM {w.rx.serial}")
+        self.aft("can", "PASS", "3 IDs / serial matched")
+        self.aft("fw", "PASS", firmware_hex(w.rx.info["firmware"]))
+        self.aft("ocv", value="Stabilizing")
         super().collect_ocv()
         self.guard()
         if w.rx.p.soc_id is not None:
             r = self.r
-            self.check(abs(self.out.ocv - r.request_v) <= r.voltage_tolerance, "OCV outside tolerance")
+            ok = abs(self.out.ocv - r.request_v) <= r.voltage_tolerance
+            self.aft("ocv", "PASS" if ok else "FAIL", f"{self.out.ocv:.3f} V")
+            self.check(ok, "OCV outside tolerance")
+            self.aft("soc", value="Checking both echoes")
             self.until = self.clock() + 25
             self.log(f"Watch the LCD for {r.soc1}% followed by {r.soc2}%")
             w.check_soc.set()
@@ -392,11 +442,13 @@ class StationCycle(PdiCycle):
                 self._idle_sample("SOC display", self.first_v, require_voltage=True)
                 self.stop.wait(.1)
             self.log("Both SOC echoes verified")
+            self.aft("soc", "PASS", f"{r.soc1}% → {r.soc2}%")
         elif self.r.current > 5:
             self.check(self.explicit_prompt and self.on_prompt(
                 "station_current", f"Verified {w.rx.serial}. Apply the {self.r.current:g} A recipe?"),
                 "Recipe current was not authorized")
         self.guard()
+        self.aft("point1", value="Waiting for stable readings")
         w.approved.set()
         while not w.at_recipe.wait(.05):
             self.guard()
@@ -405,15 +457,21 @@ class StationCycle(PdiCycle):
         w = self.worker
         try:
             self.guard()
+            self.aft("can", value="Checking adapter")
             self.log("Checking CAN adapter before load setup")
             w.start()
             while not w.connected.wait(.05):
                 self.guard()
             if w.rx.p.soc_id is not None:
                 r = self.r
+                short_notice = ""
+                if (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
+                    short_notice = (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
+                                    "Return to CV depends on PC communication. ")
                 self.check(self.explicit_prompt and self.on_prompt(
                     "station_current", f"Confirm the independent stop and bench ratings for {r.setpoints}. "
                     f"Limits {r.trip_v:g} V, {r.maximum:g} A, {r.max_w:g} W. "
+                    f"{short_notice}"
                     f"Watch for {r.soc1}% then {r.soc2}% SOC. The load stays OFF during the timeout and restart."),
                     "Test was not authorized")
             super()._sequence()
@@ -436,7 +494,12 @@ class StationCycle(PdiCycle):
 
     def cv_window(self, samples, t, v, maximum):
         # Keep all instantaneous trips and five-sample stability checks independent of AC variation.
-        return super().cv_window(samples, t, v, maximum, self.r.voltage_tolerance)
+        band = self.r.voltage_tolerance
+        if hasattr(self.r, "bounds"):
+            vl, vh, _, _ = self.r.bounds(1 if v == self.r.cv1 else 2)
+            # Stability is distinct from grading. A tighter acceptance interval must still produce a FAIL.
+            band = max(band, v - vl, vh - v)
+        return super().cv_window(samples, t, v, maximum, band + 1e-9)
 
     def _pair_eic(self, m):
         # Initial identification and AC supply interlocks remain mandatory.
@@ -460,24 +523,50 @@ class StationCycle(PdiCycle):
         self.log(f"Reducing CAN to {target:g} A at CV {cv:g} V")
         w.target = target
         deadline = monotonic() + r.down_s
+        label = f"{step} {target:g} A"
         good = 0
+        last_unreg = None
+        reason = "waiting for CAN feedback"
         while True:
             self.guard()
-            self.check(monotonic() < deadline, f"{step} did not settle at {target:g} A")
+            self.check(monotonic() < deadline, f"{label} timed out after {r.down_s:g} s: {reason}")
             sent = w.sent_target
-            m = self.measure(f"{step} {target:g} A")
-            self.check(m["on"] and m["remote"] and m["mode"] == "CV" and not m["flags"]
-                       and abs(m["cv"] - cv) < .005 and abs(m["v"] - cv) <= r.voltage_tolerance,
-                       "Load changed during current reduction")
-            if sent and sent[0] == target and w.rx.status_time > sent[1]:
+            m = self.measure(label)
+            self.guard()
+            self.check(m["flags"] in (0, 32) and not m["faults"],
+                       f"{label}: Maynuo protection fault {m['faults']} (flags {m['flags']})")
+            self.check(m["on"] and m["remote"] and m["mode"] == "CV",
+                       f"{label}: load changed (input {m['on']}, remote {m['remote']}, mode {m['mode']})")
+            self.check(abs(m["cv"] - cv) < .005,
+                       f"{label}: CV setting changed to {m['cv']:g} V, expected {cv:g} V")
+            self.check(abs(m["v"] - cv) <= r.voltage_tolerance,
+                       f"{label}: measured {m['v']:.3f} V outside {cv:g} V ± {r.voltage_tolerance:g} V")
+            # UNREG alone can occur while the charger responds to a lower current request.
+            # Never extend the deadline, count this sample, or reuse pre-UNREG CAN feedback.
+            if m["flags"] == 32:
+                if last_unreg is None:
+                    self.log(f"{label}: Maynuo UNREG, waiting for regulation within the step timeout")
+                self.aft("unload" if step == "Unload" else "point2",
+                         value=f"{target:g} A · Waiting for regulation")
+                last_unreg = monotonic()
+                good = 0
+                reason = f"Maynuo UNREG at {m['v']:.3f} V, {m['i']:.3f} A"
+            elif (sent and sent[0] == target and w.rx.status_time > sent[1]
+                  and (last_unreg is None or w.rx.status_time > last_unreg)):
                 band = min(2, r.current_tolerance)
                 can_a = w.rx.info["dc_a"]
                 settled = abs(m["i"] - target) <= band and abs(can_a - target) <= band
                 good = good + 1 if settled else 0
+                reason = f"need two regulated readings, Maynuo {m['i']:.3f} A, CAN {can_a:g} A"
                 if good >= 2 and monotonic() < deadline:
                     self.check(max(can_a, m["i"]) * self.second_v <= r.max_w,
                                "Current too high for second voltage")
+                    if last_unreg is not None:
+                        self.log(f"{label}: Maynuo regulation restored and current verified")
                     return dict(target=target, measured=round(m["i"], 3), can_a=can_a, cv=cv)
+            else:
+                good = 0
+                reason = "waiting for fresh CAN feedback"
             self.stop.wait(.1)
 
     def _transition55(self):
@@ -492,6 +581,7 @@ class StationCycle(PdiCycle):
         history = self.out.station["unload"] = []
         for target in (r.down1, r.down2, r.down3, r.down4):
             if target < r.second_current:
+                self.aft("unload", value=f"Reducing to {target:g} A")
                 history.append(self._settle_current(target, self.second_v, "Unload"))
         self.guard()
 
@@ -503,11 +593,19 @@ class StationCycle(PdiCycle):
         if w.rx.p.soc_id is None:
             return
         self._reduce_current()
+        history = w.rx.info["unload"]
+        self.aft("unload", "PASS" if history else "SKIP",
+                 " → ".join(f"{q['measured']:g}" for q in history) + " A" if history else "No reduction needed")
+        for key in ("voltage", "cutoff"):
+            protection_step(self, key)
+        self.aft("off", value="Checking load input")
         self.load.set_input(False)
         self.until = self.clock() + 8
         # Allow CV recovery after load removal, with input and limits checked throughout.
         while abs(self._idle_sample("Load OFF", self.second_v) - r.request_v) > r.voltage_tolerance:
             self.stop.wait(.1)
+        self.aft("off", "PASS", "Input OFF")
+        self.aft("timeout", value="Preparing CAN pause")
         w.unloaded.set()
         while not w.paused.wait(.05):
             self._idle_sample("Before CAN pause", self.second_v, require_voltage=True)
@@ -520,6 +618,7 @@ class StationCycle(PdiCycle):
             v = self._idle_sample("CAN timeout", self.second_v)
             now = monotonic()
             elapsed = now-w.last_tx
+            self.aft("timeout", value=f"{elapsed:.1f} / {r.pause_s:g} s · {v:.3f} V")
             info.update(pause_elapsed_s=round(elapsed, 3), timeout_v=v,
                         last_frame_s=round(w.last_rx-w.last_tx, 3))
             low = low + 1 if abs(v) <= .1 else 0
@@ -531,9 +630,11 @@ class StationCycle(PdiCycle):
                     break
             self.stop.wait(.2)
         info["timeout_verified"] = True
+        self.aft("timeout", "PASS", f"{elapsed:.1f} s / {v:.3f} V")
+        self.aft("restart", value="Checking restart")
         self.log("Timeout confirmed. Restarting once at up to 5 A with load OFF.")
         self.guard()
-        self.until = self.clock() + 15
+        self.until = self.clock() + r.restart_s
         w.restart.set()
         readings = 0
         while readings < 5:
@@ -543,6 +644,7 @@ class StationCycle(PdiCycle):
             self.stop.wait(.2)
         self.guard()
         info.update(restart_verified=True, restart_v=v)
+        self.aft("restart", "PASS", f"{v:.3f} V")
         self.log("Restart confirmed. Sending STOP and checking output.")
 
     def _idle_sample(self, step, cv, *, require_voltage=False):

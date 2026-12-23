@@ -22,7 +22,7 @@ Modbus RTU: slave 1–200; 8 data bits, 1 stop bit; N/E/O parity; documented bau
 | Actual input state | coil 0x0510 | ISTATE: 1 on, 0 off |
 | Protection/error flags | coils 0x0520–0x0527 except 0x0525 | Current, voltage, power, temperature, reverse, EEPROM, calibration |
 | Regulation status | coil 0x0525 | UNREG: unable to regulate to the requested current/voltage; preserved separately from protection errors |
-| Command | register 0x0A00 | CC 1; CV 2; input on 42; input off 43 |
+| Command | register 0x0A00 | CC 1; CV 2; Short 26 (rated BAXY 16S only); input on 42; input off 43 |
 | Current setpoint | registers 0x0A01–0x0A02 | float32 amps |
 | Voltage setpoint | registers 0x0A03–0x0A04 | float32 volts |
 | Measured voltage/current | registers 0x0B00–0x0B03 | two float32 values |
@@ -35,7 +35,8 @@ There is no documented power measurement register in this subset: displayed powe
 
 - CC/CV SETMODE values are not specified. Station setup captures them read-only while an engineer selects CC and CV on the front panel with input OFF. Distinct, identity-bound observations are saved. Command values are not assumed to equal mode codes.
 - `set_load_current` changes IFIX without an input toggle and verifies setpoint, mode and input state. The manual does not establish that IFIX-only writes immediately alter an already-running CC regulator. Therefore continuous-ramp acceptance is a separate engineering qualification flag, disabled by default. Actual current response must be checked on the bench before using end-current termination tests.
-- No load calibration register, remote-sense setting, local-lockout setting, short-circuit mode or undocumented register is written.
+- No load calibration register, remote-sense setting, local-lockout setting or undocumented register is written.
+- BAXY 1.2.20 uses the M97 Short and CV commands with model 140 / firmware 42. Observed mode codes are 0x3B1A and 0x3B02. PC-timed release requires a working link. Remote Short to loaded CV is pending supervised M8437B verification.
 - Port close does not send commands. Returning to local control is a separate explicit operation requiring confirmed input OFF.
 - A successful write acknowledgement is insufficient: control methods check the documented independent state/readback. Failed or uncertain writes are never retried automatically.
 

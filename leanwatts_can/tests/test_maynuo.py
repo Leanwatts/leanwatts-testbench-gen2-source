@@ -61,6 +61,8 @@ class FakeSerial:
                         self.mode = self.cc_code if command == 1 else self.cv_code
                         if command == 1 and self.apply_on_command_only and self.input_on:
                             self.current = self.current_set  # regulator takes the new IFIX only now
+                    elif command == 26 and (self.model, self.firmware) == (140, 42):
+                        self.mode = 0x3B1A
                     elif command in (42, 43):
                         self.input_on = command == 42
                     else:

@@ -7,6 +7,7 @@ worker thread; this page only shows state. Construction opens nothing.
 from __future__ import annotations
 
 from pathlib import Path
+import csv
 import math
 import re
 from datetime import datetime
@@ -135,21 +136,25 @@ class RecipeDialog(QDialog):
             self.forms["index"].addRow(self.import_button)
             self._station_status()
             if getattr(service, "qualification_order", None):
-                plan = QPushButton("AFT protection sequence (offline)")
+                plan = QPushButton("AFT test sequence")
                 def show_plan():
                     steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
                     QMessageBox.information(self, "AFT qualification plan",
-                                            steps + "\n\nThe extended checks are offline only. "
+                                            steps + "\n\nProtection checks require a qualified driver. Blocked checks leave AFT incomplete. "
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
-                    filename, _ = QFileDialog.getOpenFileName(self, "Recorded AFT observations", "", "AFT JSON (*.json)")
+                    filename, _ = QFileDialog.getOpenFileName(self, "Recorded AFT observations", "", "Maynuo CSV or AFT JSON (*.csv *.json)")
                     if not filename:
                         return
                     from .pdi.protection import review_capture
                     try:
-                        message = review_capture(filename)
-                    except (ValueError, OSError, OverflowError, RecursionError) as exc:
+                        if Path(filename).suffix.lower() == ".csv":
+                            from .pdi.short_trace import review_maynuo
+                            message = review_maynuo(filename, service.recipe())
+                        else:
+                            message = review_capture(filename)
+                    except (ValueError, OSError, OverflowError, RecursionError, csv.Error) as exc:
                         message = f"Capture could not be evaluated. {exc}"
                     box = QMessageBox(self)
                     box.setWindowTitle("Offline AFT review")
@@ -187,7 +192,11 @@ class RecipeDialog(QDialog):
             self.spins["current2"].setSpecialValueText("Same as setpoint 1")
             self.point_preset = QPushButton("Use setpoints    53 V, 55 A    /    57 V, 50 A")
             def apply_preset():
-                for field, value in service.operating_preset.items():
+                from .pdi.variant import CanRecipe
+                preset = CanRecipe.parse(service.operating_preset).to_dict()
+                for field in service.operating_preset.keys() | {"v1_min", "v1_max", "a1_min", "a1_max",
+                                                              "v2_min", "v2_max", "a2_min", "a2_max"}:
+                    value = preset[field]
                     self.spins[field].setValue(value)
             self.point_preset.clicked.connect(apply_preset)
             self.forms["current"].addRow(self.point_preset)
@@ -575,6 +584,10 @@ class PdiPage(QWidget):
         controller.final.connect(self._on_final)
         self.serial_report_requested.connect(self._report_serial_problem)
         controller.reading.connect(self._on_reading)
+        if hasattr(controller, "dc_preview"):
+            controller.dc_preview.connect(self.aft_live.preview)
+        if hasattr(controller, "aft"):
+            controller.aft.connect(self.aft_live.update_step)
         controller.log.connect(self._on_log)
         controller.prompt.connect(self._on_prompt)
         controller.attempt_finished.connect(self._on_finished)
@@ -866,6 +879,15 @@ class PdiPage(QWidget):
         self.scan_status = caption("Scan OEM to start. If using an AKASA label, scan it first.")
         scan.body.addWidget(self.scan_status)
         left.addWidget(scan)
+        from .pdi_aft import AftLive
+        self.standard = QWidget()
+        left.addWidget(self.standard, 1)
+        self.aft_live = AftLive()
+        self.aft_live.hide()
+        left.addWidget(self.aft_live, 1)
+        left = QVBoxLayout(self.standard)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(5)
 
         def compact(tile):
             tile.layout().setContentsMargins(12, 6, 12, 6)
@@ -1018,13 +1040,21 @@ class PdiPage(QWidget):
         self.akasa_label.setVisible(not can)
         self.akasa_serial.setVisible(not can)
         self.oem_label.setText("Final barcode serial number (required)" if can else "OEM serial (required)")
-        self.oem_serial.setPlaceholderText("Scan the exact charger barcode" if can else "WO-S00479-1-001")
+        self.oem_serial.setPlaceholderText("Scan final barcode" if can else "WO-S00479-1-001")
         self.akasa_action.setVisible(not can)
         self.summary_action.setVisible(can)
         for key, label, normal in (("pf", "Assumed PF", "Power factor"), ("ac_w", "Est. input", "Input power")):
             self.reading_tiles[key].findChild(QLabel, "TileCaption").setText(label if can else normal)
         self.efficiency_note.setText("Estimated efficiency uses paired AC readings at assumed PF 1.00"
                                      if can else EFFICIENCY_NOTE)
+        self.standard.setVisible(not can)
+        self.aft_live.setVisible(can)
+        self.table.horizontalHeaderItem(2).setText("Final barcode · Local time" if can else TABLE_COLUMNS[2])
+        self.table.horizontalHeader().setStretchLastSection(not can)
+        self.table.setColumnWidth(9, 58 if can else 48)
+        self.table.setColumnWidth(8, 125 if can else 110)
+        self.table.verticalHeader().setDefaultSectionSize(57 if can else 38)
+        self.table.setWordWrap(not can)
         self.table.setColumnHidden(1, can)
         self.table.setColumnHidden(6, can)
         self.result_tiles["cutoff_v"].setVisible(not can)
@@ -1143,6 +1173,7 @@ class PdiPage(QWidget):
         self.efficiency_note.setVisible(False)
 
     def _reset_phases(self):
+        self.aft_live.reset(self.aft_live.recipe)
         self._cur_stage = None
         self._stage_started.clear()
         self._stage_last.clear()
@@ -1184,6 +1215,7 @@ class PdiPage(QWidget):
         self._recipe_limits = {"low": getattr(recipe, "low", None), "high": getattr(recipe, "high", None),
                                "peak_min": getattr(recipe, "peak_min", None)}
         if self.variant == "baxy" and recipe is not None:
+            self.aft_live.reset(recipe)
             self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
             self.can_note.setText(f"Maynuo + EIC + CAN   /   {recipe.request_v:g} V OCV   /   "
                                   f"SOC {recipe.soc1}% then {recipe.soc2}%   /   {recipe.setpoints}   /   {recipe.pause_s} s pause, restart and STOP")
@@ -1730,6 +1762,9 @@ class PdiPage(QWidget):
         self.table.setRowCount(len(rows))
         for index, row in enumerate(rows):
             result = verdict_key(row.get("result"))
+            if self.variant == "baxy":
+                from .pdi.baxy_report import verdict
+                result = verdict(row)
             values = (pick(row, "number", "seq", "sequence"), pick(row, "akasa_serial", "serial"), pick(row, "oem", "oem_serial"),
                       fmt(pick(row, "ocv_v")), fmt(nested(row, "v55", "v")), fmt(nested(row, "v55", "a")),
                       fmt(pick(row, "cutoff_v")), fmt(pick(row, "peak_a"), 2), theme.status_text(result),
@@ -1745,8 +1780,13 @@ class PdiPage(QWidget):
                 if column == 2:
                     item.setText(str(value or values[1] or "—"))
                     if self.variant == "baxy":
+                        from .pdi_aft import finished_local
+                        item.setData(Qt.ItemDataRole.UserRole, item.text())
+                        stamp = finished_local(row.get("finished_at"))
+                        item.setText(item.text() + "\n" + stamp)
+                        item.setFont(theme.ui_font(13))
                         can = (row.get("details") or {}).get("can", {})
-                        item.setToolTip(f"OEM {value} · FW {firmware_label(can.get('firmware'))} · CAN {can.get('serial') or 'unverified'}")
+                        item.setToolTip(f"OEM {value} · {stamp} · FW {firmware_label(can.get('firmware'))} · CAN {can.get('serial') or 'unverified'}")
                     else:
                         item.setToolTip(f"OEM {value or '—'}\nAKASA {values[1] or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
                 self.table.setItem(index, column, item)
@@ -1959,6 +1999,7 @@ class PdiPage(QWidget):
         pf = power_factor(ac_v, ac_a, watts)  # absolute value
         if self.variant == "baxy":
             from .pdi.summary import unity_estimate
+            self.aft_live.live(volts, amps, ac_v, ac_a)
             watts, _ = unity_estimate(ac_v, ac_a, volts, amps)
             pf = 1.0 if watts is not None else None
         elif pf is not None and ac_v is not None and ac_a is not None:
@@ -2068,6 +2109,8 @@ class PdiPage(QWidget):
         self.trace.buffer.end_open_segment((time.monotonic() - self.trace.buffer.t0) if self.trace.buffer.t0 is not None else 0)
         self.trace.redraw()
         self._finish_rail(result, error)
+        if self.variant == "baxy":
+            self.aft_live.finish(result, error)
         if result is None:
             self.result_banner.setText("Test did not complete")
             self.result_banner.setStyleSheet(self._banner_css("REVIEW"))
