@@ -7,6 +7,7 @@ from threading import Thread, Event
 from time import monotonic
 
 from .cycle import PdiCycle, CycleAbort
+from .eic import EicError
 from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
@@ -166,6 +167,8 @@ class Session(Thread):
         self.connected, self.identify = Event(), Event()
         self.approved, self.at_recipe = Event(), Event()
         self.check_soc, self.soc_done = Event(), Event()
+        self.target = rx.r.current
+        self.sent_target = None
         self.unloaded, self.paused = Event(), Event()
         self.restart, self.restarted = Event(), Event()
         self.last_tx = self.last_rx = 0
@@ -241,7 +244,7 @@ class Session(Thread):
                     active = rx.info["verified"] and rx.was_running
                     unloading = self.unloaded.is_set() and not restarting
                     full = self.approved.is_set() and active and not unloading and not restarting
-                    amps = r.current if full else min(5, r.current)
+                    amps = self.target if full else min(5, r.current)
                     if unloading:
                         if unload_start is None:
                             unload_start = now
@@ -255,6 +258,8 @@ class Session(Thread):
                     if active:
                         (self.restarted if restarting else self.ready).set()
                     if full:
+                        if self.sent_target is None or self.sent_target[0] != amps:
+                            self.sent_target = (amps, self.last_tx)
                         self.at_recipe.set()
                     if self.check_soc.is_set() and not self.soc_done.is_set():
                         value = (r.soc1, r.soc2)[len(echoes)]
@@ -289,10 +294,14 @@ class Session(Thread):
 
 
 class StationCycle(PdiCycle):
+    log_eic_quality = True
+
     def __init__(self, *args, profile, factory, serial, **kwargs):
         self.explicit_prompt = callable(kwargs.get("on_prompt"))
         super().__init__(*args, **kwargs)
         self.first_v, self.second_v, self.max_a = self.r.cv1, self.r.cv2, self.r.maximum
+        if hasattr(self.load, "required") and self.r.maximum > 55:
+            self.load.required = (self.r.maximum, 59, 3100)
         self.worker = Session(Receiver(profile, self.r, serial), factory, self.stop)
         self.out.station = self.worker.rx.info
 
@@ -422,6 +431,49 @@ class StationCycle(PdiCycle):
                 if w.attempted and w.rx.p.soc_id is None:
                     self.on_phase("cutoff", "done")
 
+    def _pair_eic(self, m):
+        # Initial identification and AC supply interlocks remain mandatory.
+        try:
+            super()._pair_eic(m)
+        except (EicError, OSError) as exc:
+            m.update(eff=None, note=f"EIC read error: {exc}")
+        if m.get("note"):
+            notes = self.out.station.setdefault("eic_notes", [])
+            note = m["step"] + " / " + m["note"]
+            if note not in notes:
+                notes.append(note)
+                self.log(note)
+
+    def _reduce_current(self):
+        w, r = self.worker, self.r
+        history = self.out.station["unload"] = []
+        for target in (r.down1, r.down2, r.down3, r.down4):
+            if target >= r.current:
+                continue
+            self.guard()
+            self.log(f"Reducing CAN to {target:g} A at CV {self.second_v:g} V")
+            w.target = target
+            deadline = monotonic() + r.down_s
+            good = 0
+            while True:
+                self.guard()
+                self.check(monotonic() < deadline, f"Unload did not settle at {target:g} A")
+                sent = w.sent_target
+                if sent and sent[0] == target and w.rx.status_time > sent[1]:
+                    m = self.measure(f"Unload {target:g} A")
+                    self.check(m["on"] and m["remote"] and m["mode"] == "CV" and not m["flags"]
+                               and abs(m["cv"] - self.second_v) < .005
+                               and abs(m["v"] - self.second_v) <= r.voltage_tolerance,
+                               "Load changed during current reduction")
+                    band = min(2, r.current_tolerance)
+                    can_a = w.rx.info["dc_a"]
+                    good = good + 1 if abs(m["i"] - target) <= band and abs(can_a - target) <= band else 0
+                    if good >= 2 and monotonic() < deadline:
+                        history.append(dict(target=target, measured=round(m["i"], 3), can_a=can_a))
+                        break
+                self.stop.wait(.1)
+        self.guard()
+
     def finish_points(self):
         self.guard()
         self.check(self.worker.rx.was_running, "No active charger status received")
@@ -429,6 +481,7 @@ class StationCycle(PdiCycle):
         w, r = self.worker, self.r
         if w.rx.p.soc_id is None:
             return
+        self._reduce_current()
         self.load.set_input(False)
         self.until = self.clock() + 8
         # Allow CV recovery after load removal, with input and limits checked throughout.

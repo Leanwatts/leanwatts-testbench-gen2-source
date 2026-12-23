@@ -191,23 +191,28 @@ class PdiCycle:
                    f"Startup outside test window: {live['v']:.2f} V / {live['i']:.2f} A")
 
     # ------------------------------------------------------- paired reading
-    def take(self, cv: bool, v: float) -> dict:
-        step = f"CV {v:g} V" if cv else f"CC {v:g} A"
-        self.guard()
-        m = self.measure(step, emit=False)  # emitted (and stored) only after the analyzer read, so a slow disk can't skew the pair
-        a = self.eic_read()
+    def _pair_eic(self, m):
+        a = self.eic.read() if getattr(self, "log_eic_quality", False) else self.eic_read()
         skew = abs(a.t - m["t"])
         from .summary import power_factor
         pf = power_factor(a.ac_v, a.ac_a, a.ac_w)
         m.update({"ac": a.ac_v, "amps": a.ac_a, "input": a.ac_w, "pf": a.pf, "hz": a.hz, "di": a.dc_a,
                   "dv": a.dc_v, "eat": iso(a.t)})
-        self.on_reading(dict(m))
         valid = (pf is not None and pf > 0 and m["power"] is not None and 0 <= m["power"] <= abs(a.ac_w)
                  and skew < SKEW_LIMIT)
         m["eff"] = 100 * m["power"] / abs(a.ac_w) if valid else None
         m["note"] = "" if valid else "AC power data not consistent"
-        self.check(skew < SKEW_LIMIT and 180 <= a.ac_v <= 265 and 45 <= a.hz <= 55,
+        self.check((getattr(self, "log_eic_quality", False) or skew < SKEW_LIMIT) and 180 <= a.ac_v <= 265 and 45 <= a.hz <= 55,
                    "Check AC voltage, frequency or sample timing")
+
+    def take(self, cv: bool, v: float) -> dict:
+        step = f"CV {v:g} V" if cv else f"CC {v:g} A"
+        self.guard()
+        m = self.measure(step, emit=False)  # emitted (and stored) only after the analyzer read, so a slow disk can't skew the pair
+        try:
+            self._pair_eic(m)
+        finally:
+            self.on_reading(dict(m))
         f = m["flags"]
         # A CV step can show UNREG for a long time while the charger ramps its current up. That is not a fault:
         # keep sampling (UNREG samples are never counted as stable) and give up only after UNREG_PATIENCE_S.

@@ -215,6 +215,8 @@ class Test16S(unittest.TestCase):
             self.assertFalse(load.charger_on or load.input_on)
             self.restarts.append((now-self.last_tx, amps))
         self.last_tx = now
+        if load.input_on and not stop and amps < self.command:
+            load.i_cv55 = amps
         load.charger_on = not stop
         self.bus.commands.append(stop)
         self.bus.requests.append((amps, stop))
@@ -225,11 +227,15 @@ class Test16S(unittest.TestCase):
                 self.b.loads[-1].charger_on = False
             return dict(dropped_malformed=0, frames=[])
         batch = Bus.receive(self.bus)
+        if self.b.loads[-1].input_on:
+            amps = self.bus.requests[-1][0]
+            batch["frames"][0]["data"][6:] = list(int(amps*self.profile.scale).to_bytes(2, "big"))
         batch["frames"][0]["data"][5] = self.display[-1] if self.display else 0
         return batch
 
     def attempt(self):
         from leanwatts_can.tests.test_pdi_support import OP
+        self.command = self.b.svc.recipe().current
         self.session = self.b.svc.open_session(mode="individual", operator=OP)
         return self.b.run(self.session, serial="", oem="EXAMPLE1")
 
@@ -276,6 +282,18 @@ class Test16S(unittest.TestCase):
         self.assertEqual(len(rows[0]), len(rows[1]))
         self.assertIn("Point 2 AC W", rows[0])
         self.assertIn("Restart verified", rows[0])
+
+    def test_full_current_and_advisory_eic(self):
+        self.b.svc.save_recipe(dict(current=55, minimum=53, maximum=56, max_w=3100))
+        self.b.load_kw.update(i_cv53=53.98, i_cv55=53.46)
+        self.b.eic_kw["pf"] = 1.02
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(result.warnings)
+        self.assertEqual([x["target"] for x in result.details["can"]["unload"]], [40, 25, 10, 5])
+        dest = self.b.tmp / "report.html"
+        self.b.svc.export_summary(self.session.id, dest)
+        self.assertIn("EXAMPLE1", dest.read_text(encoding="utf-8"))
 
     def test_silent_live_output_inhibits_restart(self):
         self.allow_timeout = False

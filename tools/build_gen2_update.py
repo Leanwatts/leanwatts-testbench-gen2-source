@@ -42,6 +42,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.18
+- BAXY 16S verifies each current reduction before removing the load. Review the
+  recipe before use. Maximum command 55 A, measured ceiling up to 56 A, trip 59 V.
+- EIC measurement quality is logged separately. Keep EIC connected. Export a
+  printable inspection summary alongside Full CSV. Validate under supervision.
+
 WHAT IS NEW IN 1.2.17
 - Select BAXY/CE 16S on Home. Review the numbered recipe steps and save the limits.
   Connect Maynuo, EIC and CAN before starting. The station requires the private
