@@ -2,7 +2,7 @@
 from collections import Counter
 from html import escape
 
-from .exports import session_start_text
+from .exports import session_start_text, _pack_xlsx, _pdi_styles, _x
 from .protection import COLUMNS, PROTECTION_SPEC, report_values
 from .summary import firmware_hex, firmware_version, point_estimate, _fin
 
@@ -34,8 +34,10 @@ def specification(recipe):
         return value
     checks = list(PROTECTION_SPEC)
     if "short_s" in r:
+        threshold = v("short_zero_a") if "short_zero_a" in r else v("zero_a")
+        gap = f", CAN {v('short_can_s')} s" if "short_can_s" in r else ""
         checks = [
-            ("Short / recovery", f"≤ {v('short_s')} s / ≤ {v('recovery_s')} s, zero ≤ {v('zero_a')} A"),
+            ("Short / recovery", f"≤ {v('short_s')} s / ≤ {v('recovery_s')} s, shutdown ≤ {threshold} A{gap}"),
             ("Current limiting", f"60 A request → {v('clamp_min')}–{v('clamp_max')} A, output stays ON"),
             ("Voltage limiting", f"60 V request and CV, OFF, peak ≤ {v('max_voltage')} V"),
             ("Cutoff detection", f"{v('cutoff_low')}–{v('cutoff_high')} V, 0.1 V steps × 5 readings"),
@@ -68,10 +70,9 @@ def check(v):
     return {True: "Pass", False: "Check"}.get(v, "—")
 
 
-def render(session, rows, by_id, lead="", station="", *, customer="", inspector="", process="", inspection_date="", work_order=""):
+def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector="", process="", inspection_date="", work_order=""):
     counts = Counter(map(verdict, rows))
     operators, dates, specs = set(), set(), {}
-    parts = []
     for a in rows:
         own = by_id.get(a.get("session_id")) or session
         name = (a.get("operator") or own.get("operator") or {}).get("name")
@@ -83,6 +84,79 @@ def render(session, rows, by_id, lead="", station="", *, customer="", inspector=
         spec = specification(a.get("recipe"))
         specs.setdefault(spec, len(specs) + 1)
     summary = "   /   ".join(f"{k} {counts[k]}" for k in dict.fromkeys(["PASS", "FAIL", "REVIEW", *counts]))
+    left = (("Work order no.", session.get("work_order") or work_order), ("Customer name", customer),
+            ("Tested by", ", ".join(sorted(operators))), ("Line lead", lead))
+    right = (("Customer PDI inspector", inspector), ("Inspection process", process),
+             ("Inspection date", inspection_date), ("Total " + str(len(rows)), summary))
+    if not specs:
+        specs[specification(None)] = 1
+    def headings(n):
+        return [f"Point {n} {label}" for label in ("DC V", "DC A", "DC W", "AC V", "AC A", "est. eff. %")]
+
+    def operating_values(pt):
+        dc = pt.get("paired_dc_w")
+        if dc is None and _fin(pt.get("v")) and _fin(pt.get("a")):
+            dc = pt["v"] * pt["a"]
+        return [pt.get("v"), pt.get("a"), dc, pt.get("ac_v"), pt.get("ac_a"), point_estimate(pt)[1]]
+
+    columns = ("FW (hex)", "OCV V", "CAN", "SOC / LCD", *headings(1), *COLUMNS[:3], *headings(2),
+               "Max. DC V", *COLUMNS[3:], "Timeout", "Restart", "STOP", "AFT result", "Remarks")
+    headers = ["Work order number", "Final barcode serial number"]
+    if len(specs) > 1:
+        headers.append("Spec")
+    headers.extend(columns)
+    records = []
+    for a in rows:
+        d, m, r = a.get("details") or {}, a.get("measurements") or {}, a.get("recipe") or {}
+        c = d.get("can") or {}
+        t, u = m.get("v53") or {}, m.get("v55") or {}
+        peak = max((x for x in (c.get("peak_v"), c.get("load_peak_v")) if _fin(x)), default=None)
+        result = verdict(a)
+        notes = list(a.get("reasons") or [])
+        if _fin(c.get("dc_v")) and _fin(r.get("trip_v")) and c["dc_v"] >= r["trip_v"]:
+            notes.insert(0, f'CAN {num(c["dc_v"],1)} V')
+        soc = c.get("soc_echoes") or []
+        screen = "—"
+        if soc:
+            screen = check(c.get("lcd_confirmed")) if soc == [r.get("soc1"), r.get("soc2")] else "Check"
+            if screen == "—":
+                screen = "Echo only"
+        # Historical basic runs cannot pass the extended protection qualification.
+        evidence = d.get("protection") or {}
+        protection = report_values(evidence)
+        short = evidence.get("short") or {}
+        if _fin(short.get("short_s")):
+            notes.append(f"Short {short['short_s']:.2f} s")
+        if _fin(short.get("zero_delay_s")):
+            notes.append(f"Shutdown threshold after {short['zero_delay_s']:.2f} s")
+        if _fin(c.get("short_can_peak_a")):
+            notes.append(f"Short CAN peak {c['short_can_peak_a']:g} A")
+        if _fin(short.get("minimum_a")):
+            notes.append(f"Short minimum {short['minimum_a']:.3f} A")
+        if short.get("reason"):
+            notes.append(str(short["reason"]))
+        if result == "INCOMPLETE":
+            notes.append("Protection qualification pending")
+        elif result == "FAIL" and a.get("result") == "PASS":
+            notes.append("Protection check failed")
+        own = by_id.get(a.get("session_id")) or session
+        values = [own.get("work_order") or work_order, a.get("oem") or a.get("serial")]
+        if len(specs) > 1:
+            values.append(specs[specification(r)])
+        values.extend([firmware_hex(c.get("firmware")), m.get("ocv_v"), check(c.get("verified")), screen,
+                       *operating_values(t), *protection[:3], *operating_values(u),
+                       peak, *protection[3:],
+                       check(c.get("timeout_verified")) if "timeout_verified" in c else "Not run",
+                       check(c.get("restart_verified")) if "restart_verified" in c else "Not run",
+                       check(c.get("stopped"))])
+        records.append(values + [result, " / ".join(dict.fromkeys(notes))])
+    return dates, left, right, specs, headers, records
+
+
+def render(session, rows, by_id, lead="", station="", **inspection):
+    """Legacy in-memory preview for prior report clients."""
+    dates, left, right, specs, headers, records = _batch(session, rows, by_id, lead, station, **inspection)
+    parts = []
     parts.append("""<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Leanwatts AFT batch report</title><style>
 *{box-sizing:border-box}body{margin:22px;color:#123049;font:14px/1.45 'Segoe UI',sans-serif}
@@ -99,16 +173,10 @@ td:first-child{min-width:175px}td:last-child{min-width:140px}th{overflow-wrap:an
 table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first-child,td:last-child{min-width:0}
 *{print-color-adjust:exact}thead{display:table-header-group}}
 </style><body>""")
-    qualification = "<span>Protection checks pending qualification</span>" if counts["INCOMPLETE"] else ""
+    qualification = "<span>Protection checks pending qualification</span>" if any(verdict(a) == "INCOMPLETE" for a in rows) else ""
     parts.append(f"""<header><span>LEANWATTS &nbsp; Automated Functional Test (AFT)</span>
     <span>BAXY 16S &nbsp; Gen2 4855 LCD</span><span>{text(station)}</span>
     <span>Test date &nbsp; {text(", ".join(sorted(dates)))}</span><span>Assumed PF 1.00</span>{qualification}</header>""")
-    left = (("Work order no.", session.get("work_order") or work_order), ("Customer name", customer),
-            ("Tested by", ", ".join(sorted(operators))), ("Line lead", lead))
-    right = (("Customer PDI inspector", inspector), ("Inspection process", process),
-             ("Inspection date", inspection_date), ("Total " + str(len(rows)), summary))
-    if not specs:
-        specs[specification(None)] = 1
     parts.append('<table class="meta"><tbody>')
     for i in range(4):
         parts.append("<tr>")
@@ -129,59 +197,79 @@ table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first
     parts.append("<table><thead><tr><th>Work order number</th><th>Final barcode serial number</th>")
     if len(specs) > 1:
         parts.append("<th>Spec</th>")
-    def headings(n):
-        return [f"Point {n} {label}" for label in ("DC V", "DC A", "DC W", "AC V", "AC A", "est. eff. %")]
-
-    def operating_values(pt):
-        dc = pt.get("paired_dc_w")
-        if dc is None and _fin(pt.get("v")) and _fin(pt.get("a")):
-            dc = pt["v"] * pt["a"]
-        return [num(pt.get("v"), 3), num(pt.get("a"), 3), num(dc), num(pt.get("ac_v")),
-                num(pt.get("ac_a")), num(point_estimate(pt)[1])]
-
-    columns = ("FW (hex)", "OCV V", "CAN", "SOC / LCD", *headings(1), *COLUMNS[:3], *headings(2),
-               "Max. DC V", *COLUMNS[3:], "Timeout", "Restart", "STOP", "AFT result", "Remarks")
-    parts.append("".join(f"<th>{text(x)}</th>" for x in columns) + "</tr></thead><tbody>")
-    for a in rows:
-        d, m, r = a.get("details") or {}, a.get("measurements") or {}, a.get("recipe") or {}
-        c = d.get("can") or {}
-        t, u = m.get("v53") or {}, m.get("v55") or {}
-        peak = max((x for x in (c.get("peak_v"), c.get("load_peak_v")) if _fin(x)), default=None)
-        result = verdict(a)
-        notes = list(a.get("reasons") or [])
-        if _fin(c.get("dc_v")) and _fin(r.get("trip_v")) and c["dc_v"] >= r["trip_v"]:
-            notes.insert(0, f'CAN {num(c["dc_v"],1)} V')
-        soc = c.get("soc_echoes") or []
-        screen = "—"
-        if soc:
-            screen = check(c.get("lcd_confirmed")) if soc == [r.get("soc1"), r.get("soc2")] else "Check"
-            if screen == "—":
-                screen = "Echo only"
-        # Historical basic runs cannot pass the extended protection qualification.
-        evidence = d.get("protection") or {}
-        protection = [num(x, 3) if _fin(x) else x for x in report_values(evidence)]
-        short = evidence.get("short") or {}
-        if _fin(short.get("short_s")):
-            notes.append(f"Short {short['short_s']:.2f} s")
-        if _fin(short.get("zero_delay_s")):
-            notes.append(f"Zero current after {short['zero_delay_s']:.2f} s")
-        if short.get("reason"):
-            notes.append(str(short["reason"]))
-        if result == "INCOMPLETE":
-            notes.append("Protection qualification pending")
-        elif result == "FAIL" and a.get("result") == "PASS":
-            notes.append("Protection check failed")
-        own = by_id.get(a.get("session_id")) or session
-        values = [own.get("work_order") or work_order, a.get("oem") or a.get("serial")]
-        if len(specs) > 1:
-            values.append(specs[specification(r)])
-        values.extend([firmware_hex(c.get("firmware")), num(m.get("ocv_v"),3), check(c.get("verified")), screen,
-                       *operating_values(t), *protection[:3], *operating_values(u),
-                       num(peak, 3), *protection[3:],
-                       check(c.get("timeout_verified")) if "timeout_verified" in c else "Not run",
-                       check(c.get("restart_verified")) if "restart_verified" in c else "Not run",
-                       check(c.get("stopped"))])
+    parts.append("".join(f"<th>{text(x)}</th>" for x in headers[2 + (len(specs) > 1):]) + "</tr></thead><tbody>")
+    for values in records:
+        result, notes = values[-2:]
         style = "pass" if result == "PASS" else "hold"
-        parts.append("<tr>" + "".join(f"<td>{text(x)}</td>" for x in values)
-                     + f'<td class="{style}">{text(result)}</td><td>{text(" / ".join(notes))}</td></tr>')
+        def display(label, value):
+            if _fin(value) and label != "Spec":
+                return num(value, 2 if label.endswith((" W", "AC V", "AC A", "%")) else 3)
+            return value
+        parts.append("<tr>" + "".join(f"<td>{text(display(k, x))}</td>" for k, x in zip(headers, values[:-2]))
+                     + f'<td class="{style}">{text(result)}</td><td>{text(notes)}</td></tr>')
     return "".join(parts) + "</tbody></table></body></html>"
+
+
+def workbook(session, rows, by_id, lead="", station="", **inspection):
+    """Emit a native workbook with the same per-attempt specifications as the preview."""
+    dates, left, right, specs, headers, records = _batch(session, rows, by_id, lead, station, **inspection)
+
+    def col(n):
+        return (col((n-1)//26) if n > 26 else "") + chr(65 + (n-1) % 26)
+
+    def cell(ref, value, style=0):
+        if _fin(value):
+            return f'<c r="{ref}" s="{style}"><v>{value}</v></c>'
+        # Always store barcodes and free text literally, including leading "=".
+        return f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{_x(value)}</t></is></c>'
+
+    lines, merges = [], []
+
+    def row(cells, height):
+        lines.append(f'<row r="{len(lines)+1}" ht="{height}" customHeight="1">{cells}</row>')
+
+    def banner(label, value):
+        n = len(lines) + 1
+        merges.append(f'<mergeCell ref="B{n}:F{n}"/>')
+        row(cell(f"A{n}", label, 3) + cell(f"B{n}", value, 3), 32)
+
+    banner("LEANWATTS", "Automated Functional Test (AFT)   /   BAXY 16S Gen2 4855 LCD")
+    banner(station, ", ".join(sorted(dates)) + "   /   Assumed PF 1.00")
+    banner(*right[-1])
+    # Keep the result and reason beside the barcode when scrolling.
+    order = [0, 1, len(headers)-2, len(headers)-1, *range(2, len(headers)-2)]
+    labels = [headers[i] for i in order]
+    widths = [26, 46, 17, 48] + [17] * (len(headers)-4)
+    row("".join(cell(f"{col(j)}4", label, 3) for j, label in enumerate(labels, 1)), 40)
+    for n, record in enumerate(records, 5):
+        cells = []
+        for j, i in enumerate(order, 1):
+            value = record[i]
+            style = 4
+            if j == 4:
+                style = 3
+            elif _fin(value) and headers[i] != "Spec":
+                style = 6 if headers[i].endswith((" W", "AC V", "AC A", "%")) else 5
+            cells.append(cell(f"{col(j)}{n}", value, style))
+        row("".join(cells), max(26, min(400, 18 * (1 + len(record[-1]) // 36))))
+    last = len(lines)
+    row("", 9)
+    for label, value in (*left, *right[:-1]):
+        banner(label, value)
+    for spec, index in specs.items():
+        row("", 9)
+        banner(f"Spec {index}", "Saved test requirements")
+        for label, value in spec:
+            banner(label, value)
+
+    cols = "".join(f'<col min="{j}" max="{j}" width="{w}" customWidth="1"/>' for j, w in enumerate(widths, 1))
+    sheet = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+             '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'
+             '<sheetViews><sheetView workbookViewId="0" showGridLines="0">'
+             '<pane xSplit="2" ySplit="4" topLeftCell="C5" activePane="bottomRight" state="frozen"/>'
+             '</sheetView></sheetViews>'
+             f'<cols>{cols}</cols><sheetData>{"".join(lines)}</sheetData>'
+             f'<autoFilter ref="A4:{col(len(headers))}{last}"/>'
+             f'<mergeCells count="{len(merges)}">{"".join(merges)}</mergeCells>'
+             '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>')
+    return _pack_xlsx(sheet, _pdi_styles(), "AFT")

@@ -71,6 +71,8 @@ class Receiver:
         self.info = dict(verified=False, stopped=False)
         self.info["adapter"] = recipe.adapter
         self.limit = min(5, recipe.current)
+        self.short_check = Event()
+        self.short_until = 0.0
         self.reset_identity()
 
     def reset_identity(self):
@@ -111,9 +113,24 @@ class Receiver:
                 self.info.update(dc_v=v, dc_a=a, flags=flags)
                 self.info["peak_v"] = max(v, self.info.get("peak_v", 0))
                 fault_mask = p.fault & ~0x10 if paused else p.fault
-                if (flags & fault_mask or v >= self.r.trip_v
-                        or a > min(self.r.maximum, self.limit) or v*a > self.r.max_w):
-                    raise CycleAbort("CAN fault or charger outside approved limits")
+                limit_a = min(self.r.maximum, self.limit)
+                trips = []
+                if flags & fault_mask:
+                    trips.append(f"fault bits 0x{flags & fault_mask:02X}")
+                if v >= self.r.trip_v:
+                    trips.append(f"{v:g} V >= {self.r.trip_v:g} V")
+                # Charger telemetry during the intentional short is diagnostic.
+                # The independently measured load current still trips immediately.
+                if (now < self.short_until and self.short_check.is_set() and self.info["verified"]
+                        and not (stopping or paused)):
+                    self.info["short_can_peak_a"] = max(a, self.info.get("short_can_peak_a", 0))
+                elif a > limit_a:
+                    trips.append(f"{a:g} A > {limit_a:g} A")
+                if v*a > self.r.max_w:
+                    trips.append(f"{v*a:g} W > {self.r.max_w:g} W")
+                if trips:
+                    # STOP frames can replace the last live readings in info.
+                    raise CycleAbort(f"CAN status {ident:08X} trip · " + ", ".join(trips))
             elif kind == 2:
                 self.info.update(firmware=d[p.fw], temperature_c=d[p.temp]-p.bias)
                 if d[p.fw] != self.r.firmware:
@@ -153,12 +170,18 @@ class Receiver:
             return
         deadlines = ((1,.9),(2,.9),(3,1.4))
         if self.r.adapter == "waveshare" or self.p.soc_id is not None:
-            deadlines = ((1,1.5),(2,1.5),(3,1.5))
-        fresh = all(now-self.seen.get(k, -100) <= timeout for k, timeout in deadlines)
-        if (self.info["verified"] and not fresh) or any(
-                k in self.seen and now-self.seen[k] > timeout for k, timeout in deadlines):
-            raise CycleAbort("Charger CAN messages expired")
-        if fresh and self.matches >= 2 and (self.idle or self.was_running):
+            gap = self.r.short_can_s if self.short_check.is_set() and self.info["verified"] else 1.5
+            deadlines = ((1, gap), (2, gap), (3, gap))
+        expired = []
+        for (k, timeout), name in zip(deadlines, ("status", "firmware", "serial")):
+            if k not in self.seen:
+                if self.info["verified"]:
+                    expired.append(f"{name} {p.ids[k]:08X} missing")
+            elif now - self.seen[k] > timeout:
+                expired.append(f"{name} {p.ids[k]:08X} age {now-self.seen[k]:.3f} s (limit {timeout:g} s)")
+        if expired:
+            raise CycleAbort("Charger CAN messages expired · " + ", ".join(expired))
+        if len(self.seen) == 3 and self.matches >= 2 and (self.idle or self.was_running):
             self.info.update(verified=True, ids=" ".join(f"{i:08X}" for i in p.ids[1:]))
 
 
@@ -467,6 +490,7 @@ class StationCycle(PdiCycle):
                 short_notice = ""
                 if (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
                     short_notice = (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
+                                    f"Short CAN timeout {r.short_can_s:g} s, shutdown at ≤ {r.short_zero_a:g} A. "
                                     "Return to CV depends on PC communication. ")
                 self.check(self.explicit_prompt and self.on_prompt(
                     "station_current", f"Confirm the independent stop and bench ratings for {r.setpoints}. "

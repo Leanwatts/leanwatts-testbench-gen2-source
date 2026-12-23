@@ -37,6 +37,8 @@ class ShortStation:
         try:
             yield phase
         finally:
+            self.cycle.worker.rx.short_until = 0.0
+            self.cycle.worker.rx.short_check.clear()
             if phase.armed:
                 phase.request_release()
                 phase.restored = phase.cv_confirmed and (
@@ -62,11 +64,23 @@ class _ShortPhase:
             return self.cycle.load._m.baxy_short_available()
         return self.controller.arm(maximum) is True and self.controller.armed(maximum) is True
 
+    def release_delay(self, maximum):
+        if self.controller is not None:
+            return maximum
+        # Budget one observed Modbus read plus scheduling margin for CV return.
+        # Never extend the configured maximum to accommodate communication.
+        delay = maximum - self.read_time - .05
+        if delay <= self.read_time + .05:
+            raise CycleAbort("Short duration too brief for measured Maynuo read and release")
+        return delay
+
     def start_short(self, deadline):
         self.cycle.guard()
         if not self.armed or self.stop.is_set() or monotonic() >= deadline:
             return False
         if self.controller is not None:
+            self.cycle.worker.rx.short_check.set()
+            self.cycle.worker.rx.short_until = deadline
             return self.controller.start_short(deadline) is True
         m = self.cycle.load._m
         with m._lock:
@@ -75,11 +89,14 @@ class _ShortPhase:
                 return False
             self.deadline = deadline
             self.start_attempted = True  # a lost acknowledgement still requires CV
+            self.cycle.worker.rx.short_check.set()
+            self.cycle.worker.rx.short_until = deadline
             m._command(26)
             return True
 
     def request_release(self):
         if self.controller is not None:
+            self.cycle.worker.rx.short_until = 0.0
             self.controller.request_release()
             return
         # Serialize with the Modbus reader. Never toggle Short, cycle input, or retry a write.
@@ -89,6 +106,7 @@ class _ShortPhase:
             self.cycle.worker.done.set()
             m._lock.acquire()
         try:
+            self.cycle.worker.rx.short_until = 0.0
             if self.release_requested.is_set():
                 return
             self.release_requested.set()

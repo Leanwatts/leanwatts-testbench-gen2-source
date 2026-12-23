@@ -492,7 +492,7 @@ class PdiReportsPage(QWidget):
         self.summary.setText(f"{kind}  ·  {item.get('tested', 0)} units  ·  {item.get('attempts', 0)} attempts")
         self.formats.addItem("LW PDI (.csv)" if self.page.variant == "baxy" else "Full results (.csv)", "full")
         if self.page.variant == "baxy":
-            self.formats.addItem("Leanwatts AFT batch report (.html)", "summary")
+            self.formats.addItem("Leanwatts AFT batch report (.xlsx)", "summary")
         if self.page.variant == "akasa":
             self.formats.addItem("AKASA PDI (.xlsx)", "akasa")
         if item.get("mode") == "wo":
@@ -796,7 +796,7 @@ class PdiPage(QWidget):
         self.export_button = QPushButton("Export")
         self.export_menu = QMenu(self.export_button)
         self.akasa_action = self.export_menu.addAction("AKASA Excel...", self._export_akasa)
-        self.summary_action = self.export_menu.addAction("Leanwatts AFT batch report...", lambda: self._export_summary())
+        self.summary_action = self.export_menu.addAction("Leanwatts AFT batch report (.xlsx)...", lambda: self._export_summary())
         self.summary_action.setVisible(self.variant == "baxy")
         self.export_menu.addAction("Full CSV...", lambda: self._export_full_csv())
         self.export_menu.addAction("Range CSV...", self._export_range_csv)
@@ -2282,7 +2282,7 @@ class PdiPage(QWidget):
         data = {k: field.text().strip() for k, field in fields.items()}
         data["process"] = process.currentText()
         data["inspection_date"] = date.date().toString("dd MMM yyyy") if date.date() != date.minimumDate() else ""
-        return self._export("Leanwatts AFT report", "AFT.html", "HTML report (*.html)",
+        return self._export("Leanwatts AFT report", "AFT.xlsx", "Excel workbook (*.xlsx)",
                             lambda sid, path: service.export_summary(sid, path, **data), session_id)
 
     def _export_full_csv(self, *, session_id=None):
