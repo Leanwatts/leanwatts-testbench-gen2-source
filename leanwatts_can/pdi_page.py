@@ -32,6 +32,7 @@ from . import work_order_list as wol
 from .session_page import WorkOrderCombo, _FetchJob
 from .worklist import Worklist
 from .pdi import wo_recipe
+from .pdi.summary import firmware_label
 
 WORK_ORDER_TEXT = re.compile(r"WO-S[0-9]{5}", re.IGNORECASE)
 AUTO_LOAD_MS = 450  # wait for the operator to stop typing before asking Ops for the serials
@@ -174,6 +175,12 @@ class RecipeDialog(QDialog):
                 spin.setSpecialValueText("Set before testing")
             spin.setValue(float(current.get(key, default)))
             spin.setToolTip(f"{low} to {high}; default {default}")
+            if key == "firmware" and self.sections:
+                def show_firmware(value, field=spin):
+                    field.setSuffix("   /   " + firmware_label(int(value)))
+                spin.valueChanged.connect(show_firmware)
+                show_firmware(spin.value())
+                label = "Expected firmware byte (decimal)"
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
@@ -328,6 +335,10 @@ class PdiRecipesPage(QWidget):
         for row, (key, label, default, low, high, _) in enumerate(fields):
             saved = values.get(key, default)
             display = "Set before testing" if key in getattr(service, "required_limits", ()) and not saved else f"{saved:g}"
+            if self.page.variant == "baxy" and key == "firmware":
+                display = firmware_label(saved)
+            if self.page.variant == "baxy" and key == "current2" and not saved:
+                display = "Same as setpoint 1"
             for column, value in enumerate((label, display, f"{low:g} – {high:g}")):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
@@ -1735,7 +1746,7 @@ class PdiPage(QWidget):
                     item.setText(str(value or values[1] or "—"))
                     if self.variant == "baxy":
                         can = (row.get("details") or {}).get("can", {})
-                        item.setToolTip(f"OEM {value} · FW {can.get('firmware', '—')} · CAN {can.get('serial') or 'unverified'}")
+                        item.setToolTip(f"OEM {value} · FW {firmware_label(can.get('firmware'))} · CAN {can.get('serial') or 'unverified'}")
                     else:
                         item.setToolTip(f"OEM {value or '—'}\nAKASA {values[1] or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
                 self.table.setItem(index, column, item)
@@ -2078,7 +2089,7 @@ class PdiPage(QWidget):
             lines.append("Simulation: this run used fake instruments and is not a result.")
         if self.variant == "baxy":
             can = result.details.get("can", {})
-            lines.append(f"CAN · FW {can.get('firmware', '—')} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
+            lines.append(f"CAN · FW {firmware_label(can.get('firmware'))} · OEM {can.get('serial') or 'unverified'} · {can.get('ids', '')}")
             if can.get("soc_echoes"):
                 soc = " then ".join(f"{value}%" for value in can["soc_echoes"])
                 lines.append(f"SOC echo {soc}   /   LCD {'confirmed' if can.get('lcd_confirmed') else 'unconfirmed'}")

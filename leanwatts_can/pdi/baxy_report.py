@@ -4,7 +4,7 @@ from html import escape
 
 from .exports import session_start_text
 from .protection import COLUMNS, PROTECTION_SPEC, report_values
-from .summary import point_estimate, _fin
+from .summary import firmware_hex, firmware_version, point_estimate, _fin
 
 
 def text(value):
@@ -26,7 +26,7 @@ def specification(recipe):
     voltage = tolerance("voltage_tolerance", "V")
     current = tolerance("current_tolerance", "A")
     return (
-        ("Firmware / operating tolerances", f"{v('firmware')}   /   {voltage}, {current}"),
+        ("Firmware / operating tolerances", f"{firmware_version(r.get('firmware')) or '—'}   /   {voltage}, {current}"),
         ("Open-circuit voltage", f"{v('request_v')} V {voltage}"),
         ("Setpoint 1", f"{v('cv1')} V, {v('current')} A"),
         ("Setpoint 2", f"{v('cv2')} V, {v('current2') if r.get('current2') else v('current')} A"),
@@ -120,7 +120,7 @@ table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first
         return [num(pt.get("v"), 3), num(pt.get("a"), 3), num(dc), num(pt.get("ac_v")),
                 num(pt.get("ac_a")), num(point_estimate(pt)[1])]
 
-    columns = ("FW", "OCV V", "CAN", "SOC / LCD", *headings(1), *COLUMNS[:3], *headings(2),
+    columns = ("FW (hex)", "OCV V", "CAN", "SOC / LCD", *headings(1), *COLUMNS[:3], *headings(2),
                "Max. DC V", *COLUMNS[3:], "Timeout", "Restart", "STOP", "AFT result", "Remarks")
     parts.append("".join(f"<th>{text(x)}</th>" for x in columns) + "</tr></thead><tbody>")
     for a in rows:
@@ -149,7 +149,7 @@ table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first
         values = [own.get("work_order") or work_order, a.get("oem") or a.get("serial")]
         if len(specs) > 1:
             values.append(specs[specification(r)])
-        values.extend([c.get("firmware"), num(m.get("ocv_v"),3), check(c.get("verified")), screen,
+        values.extend([firmware_hex(c.get("firmware")), num(m.get("ocv_v"),3), check(c.get("verified")), screen,
                        *operating_values(t), *protection[:3], *operating_values(u),
                        num(peak, 3), *protection[3:],
                        check(c.get("timeout_verified")) if "timeout_verified" in c else "Not run",

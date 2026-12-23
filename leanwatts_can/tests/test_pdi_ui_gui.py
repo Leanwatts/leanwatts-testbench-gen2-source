@@ -79,6 +79,8 @@ class PdiGuiTests(unittest.TestCase):
         self.assertEqual(editor.spins['trip_v'].value(), 59)
         self.assertEqual(editor.adapter.currentData(), 'waveshare')
         self.assertIn("540 W", editor.power.text())
+        self.assertIn("6.6 (0x42)", editor.spins["firmware"].text())
+        self.assertEqual(editor.values()["firmware"], 66)
         editor.point_preset.click()
         for value in ("53 V, 55 A", "57 V, 50 A", "2,915 W", "2,850 W"):
             self.assertIn(value, editor.power.text())

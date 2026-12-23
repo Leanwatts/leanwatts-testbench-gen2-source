@@ -8,6 +8,20 @@ def _fin(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def firmware_hex(raw):
+    return f"0x{raw:02X}" if type(raw) is int and 0 <= raw <= 255 else None
+
+
+def firmware_version(raw):
+    # Only the confirmed 16S version has a known display mapping. Preserve legacy codes.
+    return "6.6" if raw == 0x42 else firmware_hex(raw)
+
+
+def firmware_label(raw):
+    code = firmware_hex(raw)
+    return f"6.6 ({code})" if code == "0x42" else code or "—"
+
+
 def _avg(rows, k):
     return sum(r[k] for r in rows) / 5 if len(rows) == 5 and all(_fin(r.get(k)) for r in rows) else None
 

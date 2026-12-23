@@ -31,6 +31,17 @@ class QualificationTests(TestCase):
             result = replay(clamp=[first]+rows)["clamp"]
             self.assertEqual((result["status"], result["stayed_on"]), ("FAIL", "No"))
 
+    def test_firmware_version_and_received_hex_are_distinct(self):
+        a = {"oem":"A", "recipe":{"firmware":66}, "details":{"can":{"firmware":66}}}
+        html = render({}, [a], {})
+        self.assertIn("6.6   /", html)
+        self.assertIn("<td>0x42</td>", html)
+        a["details"]["can"]["firmware"] = 102
+        html = render({}, [a], {})
+        self.assertIn("6.6   /", html)
+        self.assertIn("<td>0x66</td>", html)
+        self.assertNotIn("<td>0x42</td>", html)
+
     def test_single_current_limit_column(self):
         from leanwatts_can.pdi.protection import COLUMNS
         self.assertEqual(len(COLUMNS), 5)

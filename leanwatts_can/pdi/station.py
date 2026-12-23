@@ -8,7 +8,7 @@ from time import monotonic
 
 from .cycle import PdiCycle, CycleAbort
 from .eic import EicError
-from .summary import unity_estimate
+from .summary import firmware_label, unity_estimate
 from ..can_monitor import MonitorClient
 
 PIN = "448f51c5e85f6543c02c03e039bf78b13a13f1679982f4ad937b1943b9c8189c"
@@ -379,7 +379,7 @@ class StationCycle(PdiCycle):
                        and abs(sample.cv_set - self.first_v)<.005, "Load changed during identification")
             self.stop.wait(.05)
         self.guard()
-        self.log(f"CAN verified. Firmware {w.rx.info['firmware']}, OEM {w.rx.serial}")
+        self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, OEM {w.rx.serial}")
         super().collect_ocv()
         self.guard()
         if w.rx.p.soc_id is not None:

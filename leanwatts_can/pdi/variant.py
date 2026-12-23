@@ -6,7 +6,7 @@ import json
 from . import exports
 from .. import maynuo
 from ..can_monitor import MonitorClient
-from .summary import paired_estimate, point_estimate
+from .summary import firmware_hex, firmware_version, paired_estimate, point_estimate
 from .protection import COLUMNS, ORDER, report_values
 from .station import Profile, StationCycle, verify_station_driver
 from .grading import Verdict
@@ -266,7 +266,7 @@ class CanInspection(PdiService):
     def export_full_csv(self, session_id, dest):
         session, rows, by_id = self._scope_data(session_id)
         header = ["Variant", "Work order number", "Session", "Session date and time", "Final barcode serial number", "Operator", "Attempt", "Retest", "Finished UTC",
-                  "Result", "Expected firmware", "Read firmware", "Charger IDs", "Read serial", "CAN verified",
+                  "Result", "Expected firmware", "Read firmware (hex)", "Charger IDs", "Read serial", "CAN verified",
                   "CAN stopped", "Charger temperature C", "Requested A", "BMS limit V", "Min A", "Max A", "OCV V"]
         for n in (1, 2):
             header.extend(f"Point {n} {field}" for field in ("Target V", "DC V", "DC A", "DC W", "AC V", "AC A", "AC W", "Hz", "PF", "Estimated efficiency % (PF 1)"))
@@ -288,7 +288,7 @@ class CanInspection(PdiService):
             own = by_id.get(a["session_id"]) or session
             row = ["BAXY/CE Gen2 4855 LCD", own.get("work_order"), own["id"], exports.session_start_text(own["created_at"]),
                    a["oem"], (a.get("operator") or own["operator"]).get("name"), a["attempt_no"], a["retest"],
-                   a.get("finished_at"), a["result"], r.get("firmware"), can.get("firmware"), can.get("ids"),
+                   a.get("finished_at"), a["result"], firmware_version(r.get("firmware")), firmware_hex(can.get("firmware")), can.get("ids"),
                    can.get("serial"), can.get("verified"), can.get("stopped"), can.get("temperature_c"),
                    r.get("current"), r.get("request_v"), r.get("minimum"), r.get("maximum"), m.get("ocv_v")]
             for n, suffix in enumerate(("53", "55"), 1):
