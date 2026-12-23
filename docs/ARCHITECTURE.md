@@ -103,6 +103,17 @@ route's own `unknown_...` code, or a 405, is kind `not_deployed`: Ops is older t
 `throttled`: the outboxes keep the result and retry it, because reading reports and sending results share one key's budget. Serial-level data stays
 in memory; only a file the operator asks for is written.
 
+**Report archive** (asked by the owner, 2026-12-23; [spec](specs/2026-12-23-drive-report-archive.md))
+
+| Module | Role |
+|---|---|
+| `report_archive.py` | No Qt, no network. `ReportArchiver` finds changed files in the PDI reports folder and queues one snapshot per folder: when a session ends (`PdiController.session_ended`), otherwise at most every 2 hours, and once after start. What was queued is in `calibration_data/report_archive.json`. `ArchiveOutbox` (`calibration_data/outbox_archive/`) is `Outbox` with a 12 MiB payload; a sent item keeps its description, not the copy of the file. |
+| `outbox_service.py` `ArchiveOutboxService` | One worker per timer step: one folder queued, one file sent. The busy check runs on the GUI thread before every step. Started only by the real start-up, so tests never read this PC's own reports. |
+| `pdi/report_files.py` | `FILES_LOCK`: the archive reads a file and `PdiService._publish` replaces it under one lock, because Windows cannot replace an open file. The exporter waits at most 5 s. |
+
+Ops stores the files in Drive; the bench has no Google account, key or Drive code. EoL reports and PDI results keep their own
+outboxes. A 404 or 405 on `POST /archive-files` is `not_deployed`: the file stays queued and Ops is asked again after 15 minutes.
+
 **Production flow and sessions**
 
 | Module | Role |
