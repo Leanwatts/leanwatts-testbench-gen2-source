@@ -648,7 +648,7 @@ class StationCycle(PdiCycle):
             self.out.station["transition"] = self._settle_current(
                 self.r.second_current, self.first_v, "Setpoint 2")
         self.guard()
-        super()._transition55()
+        super()._transition55(voltage_band=self.r.voltage_tolerance)
 
     def _reduce_current(self):
         r = self.r

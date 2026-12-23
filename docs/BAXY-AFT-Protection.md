@@ -22,6 +22,10 @@ In 1.2.20 the commissioned BAXY 16S station (Maynuo model 140, firmware 42) auto
 
 The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
+## Version 1.2.24
+
+The voltage ramp into Point 2 uses the saved **OCV and transition tolerance** in step 2. For 53 V to 57 V with ±1 V, transient readings must stay within 52–58 V and the regulated reading must be within 56–58 V. The five fresh Point 2 measurements still use their own grading limits in step 6. Station trips and shutdown checks remain active. The AKASA transition keeps its ±0.5 V band.
+
 ## Version 1.2.23
 
 **Reset this section** restores the selected tab only, including its optional tests. **Restore Defaults** resets all sections. Both restore factory values, so review limits and enabled tests before saving. Use the rated preset in step 4 to restore the paired 53 V / 55 A and 57 V / 50 A operating points.

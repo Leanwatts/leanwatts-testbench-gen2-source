@@ -86,6 +86,51 @@ class TestCurrentReduction(unittest.TestCase):
     def settle(self):
         return self.cycle._settle_current(40, 57, "Unload")
 
+    def test_point2_voltage_ramp_uses_saved_band_and_still_requires_regulation(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        c = self.cycle
+        c.first_v, c._sleep = 53, self.advance
+        c._settle_current = Mock(return_value={"target": 50})
+        sample = replace(self.sample, v=57.6666, i=49.495)
+        c.load.read.side_effect = [replace(sample, unreg=True), sample]
+        c._transition55()
+        c._settle_current.assert_called_once_with(50, 53, "Setpoint 2")
+        c.load.live_cv.assert_called_once_with(57)
+        self.assertEqual(c.load.read.call_count, 2)
+        self.assertFalse(any(q.get("stable") for q in c.out.rows))
+        c.load.read.side_effect = None
+        c.load.read.return_value = replace(sample, v=58)
+        c._transition55()
+        c.load.read.return_value = sample
+        c.r = replace(c.r, voltage_tolerance=.5)
+        with self.assertRaisesRegex(station.CycleAbort, "Transition outside range"):
+            c._transition55()
+        # The shared AKASA path still defaults to half a volt.
+        with self.assertRaisesRegex(station.CycleAbort, "Transition outside range"):
+            station.PdiCycle._transition55(c)
+
+    def test_point2_ramp_rejects_bad_voltage_current_limits_faults_and_late_readback(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        c = self.cycle
+        c.first_v, c._sleep = 53, self.advance
+        c._settle_current = Mock()
+        for change,reason in ((dict(v=58.001), "outside range"), (dict(v=51.999), "outside range"),
+                              (dict(v=59), "station limits"), (dict(i=56.2), "station limits"),
+                              (dict(i=55), "station limits"), (dict(faults=("OCP",)), "protection fault"),
+                              (dict(remote=False), "setup changed"), (dict(cv_set=53), "setup changed")):
+            with self.subTest(change=change):
+                c.load.read.return_value = replace(self.sample, **change)
+                with self.assertRaisesRegex(station.CycleAbort, reason):
+                    c._transition55()
+        def late():
+            self.advance(5)
+            return self.sample
+        c.load.read.side_effect = late
+        with self.assertRaisesRegex(station.CycleAbort, "transition timed out"):
+            c._transition55()
+
     def test_production_dip_then_simulated_recovery_needs_two_new_confirmations(self):
         from dataclasses import replace
         # Only the dip voltage and target were observed on the station.

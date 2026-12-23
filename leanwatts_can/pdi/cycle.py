@@ -303,18 +303,24 @@ class PdiCycle:
         ok = n == 5 and span >= 4 and spread <= 0.100000001 and slope is not None and abs(slope) <= 0.010000001
         return {"ok": ok, "mean": mean, "spread": spread, "slope": slope}
 
-    def _transition55(self):
+    def _transition55(self, *, voltage_band=0.5):
+        # AKASA keeps its fixed band. BAXY supplies the saved transition
+        # tolerance, independently of the five-sample Point 2 grade.
         self.load.live_cv(self.second_v)
         start = self.clock()
         for j in range(10):
             self.guard()
             self.check(self.clock() - start < 5, f"{self.second_v:g} V transition timed out")
             m = self.measure(f"{self.first_v:g} to {self.second_v:g} V transition")
+            self.guard()
             self.check(m["flags"] in (0, 32), "Transition: protection fault")
             self.check(m["on"] == 1 and m["mode"] == "CV" and abs(m["cv"] - self.second_v) < 0.005 and m["remote"], f"{self.second_v:g} V setup changed")
-            self.check(self.first_v - .5 <= m["v"] <= self.second_v + .5 and -0.05 <= m["i"] <= self.max_a,
-                       f"Transition outside range: {m['v']:.3f} V / {m['i']:.3f} A")
-            if m["flags"] == 0 and abs(m["v"] - self.second_v) <= 0.5:
+            low, high = self.first_v - voltage_band, self.second_v + voltage_band
+            self.check(low <= m["v"] <= high and -0.05 <= m["i"] <= self.max_a,
+                       f"Transition outside range: {m['v']:.3f} V / {m['i']:.3f} A "
+                       f"(ramp {low:g}–{high:g} V, current -0.05–{self.max_a:g} A)")
+            self.check(self.clock() - start < 5, f"{self.second_v:g} V transition timed out")
+            if m["flags"] == 0 and self.second_v - voltage_band <= m["v"] <= high:
                 return
             if j == 9 or self.clock() - start >= 4.1:
                 raise CycleAbort(f"{self.second_v:g} V did not settle: {m['v']:.3f} V")

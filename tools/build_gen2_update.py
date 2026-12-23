@@ -42,6 +42,10 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.24
+- BAXY now uses the saved OCV and transition tolerance (step 2) when raising
+  voltage to Point 2. The five-reading grade and station trips still apply.
+
 WHAT IS NEW IN 1.2.23
 - Reset this section restores only the current tab, including test switches.
   Review limits and enabled tests before saving.
