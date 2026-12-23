@@ -1,6 +1,10 @@
 """Per-attempt AFT results. Station observations and imported captures are kept separate."""
+from contextlib import contextmanager, nullcontext
+from threading import Timer
+from time import monotonic
+
 from .cycle import CycleAbort
-from .protection import Limits, short_recovery, current_limit, voltage_limit, cutoff, _checked
+from .protection import Limits, short_recovery, current_limit, voltage_limit, cutoff, _checked, _rated
 from .summary import paired_estimate, point_estimate
 
 PROTECTIONS = ("short", "clamp", "voltage", "cutoff")
@@ -43,6 +47,77 @@ def point_result(r, number, samples):
     return "PASS" if ok else "FAIL", text
 
 
+@contextmanager
+def short_samples(phase, recipe, guard):
+    """The phase must enforce a separate hardware deadline even if this process exits.
+
+    The driver serializes start/release, rejects an expired start, and latches
+    release requests even if a write is in flight. Release is idempotent.
+    A release request is never treated as readback.
+    """
+    source = iter(phase)
+    errors = []
+
+    def release():
+        try:
+            phase.request_release()
+        except Exception as exc:
+            errors.append(str(exc))
+
+    def read():
+        baseline = []
+        for _ in range(5):
+            sample = next(source, None)
+            if sample is None:
+                raise CycleAbort("Short baseline missing")
+            baseline.append(sample)
+            yield sample
+        guard()
+        if not _rated(baseline, 55):
+            raise CycleAbort("Short requires five rated readings")
+        maximum = recipe.short_s
+        if not 0 < maximum <= 3 or phase.release_armed(maximum) is not True:
+            raise CycleAbort("Short release timer not armed")
+        deadline = monotonic() + maximum
+        timer = Timer(maximum, release)
+        timer.daemon = True
+        timer.start()
+        try:
+            guard()
+            if monotonic() >= deadline or phase.start_short(deadline) is not True:
+                raise CycleAbort("Short start unconfirmed")
+            for sample in source:
+                if errors:
+                    raise CycleAbort("Short release request failed")
+                if not sample.short_active:
+                    timer.cancel()
+                    yield sample
+                    break
+                if monotonic() >= deadline:
+                    raise CycleAbort("Short still active at release deadline")
+                yield sample
+            else:
+                raise CycleAbort("No short release readback")
+        finally:
+            timer.cancel()
+            timer.join(timeout=.25)
+            # Reassert release on cancellation, stale readings, trips and uncertain writes.
+            release()
+            if timer.is_alive() or errors:
+                raise CycleAbort("Short release request unverified")
+        for sample in source:
+            if sample.short_active:
+                release()
+                raise CycleAbort("Unexpected short after release")
+            yield sample
+
+    rows = read()
+    try:
+        yield rows
+    finally:
+        rows.close()
+
+
 def protection_step(cycle, key):
     """Run only with an interlocked station driver. Never accept an imported capture as a live result."""
     r = cycle.r
@@ -71,17 +146,19 @@ def protection_step(cycle, key):
         # The controller owns stimulus, independent release, and return to the original operating state.
         # All samples must be fresh instrument readbacks from this active step.
         with driver.phase(key, r, cycle.stop) as phase:
-            for sample in phase:
-                cycle.guard()
-                _checked([*rows[-1:], sample])
-                if sample.v >= r.trip_v or sample.a > r.maximum or sample.v * sample.a > r.max_w:
-                    raise CycleAbort("Station trip during " + key)
-                if sample.short_active and key != "short":
-                    raise CycleAbort("Unexpected short readback")
-                if len(rows) >= 4096:
-                    raise CycleAbort("Observation limit reached")
-                rows.append(sample)
-                cycle.aft(key, "RUNNING", f"{sample.v:.3f} V / {sample.a:.3f} A")
+            stream = short_samples(phase, r, cycle.guard) if key == "short" else nullcontext(phase)
+            with stream as observations:
+                for sample in observations:
+                    cycle.guard()
+                    _checked([*rows[-1:], sample])
+                    if sample.v >= r.trip_v or sample.a > r.maximum or sample.v * sample.a > r.max_w:
+                        raise CycleAbort("Station trip during " + key)
+                    if sample.short_active and key != "short":
+                        raise CycleAbort("Unexpected short readback")
+                    if len(rows) >= 4096:
+                        raise CycleAbort("Observation limit reached")
+                    rows.append(sample)
+                    cycle.aft(key, "RUNNING", f"{sample.v:.3f} V / {sample.a:.3f} A")
         if phase.restored is not True:
             raise CycleAbort(f"{key}: station recovery unverified")
         cycle.guard()

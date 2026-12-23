@@ -15,6 +15,16 @@ from leanwatts_can.tests.test_pdi_protection import S, rated, cv
 class Phase(list):
     restored = True
 
+    def release_armed(self, duration):
+        return duration <= 3
+
+    def start_short(self, deadline):
+        self.started = True
+        return True
+
+    def request_release(self):
+        self.released = True
+
 
 class FakeDriver:
     independent_release = True
@@ -80,6 +90,35 @@ class AftTests(TestCase):
         self.assertEqual(evaluate(base + off[:4]), "REVIEW")
         self.assertEqual(evaluate(base + cv(1, 60, 58.4, 0)), "FAIL")
         self.assertEqual(evaluate(base + off), "PASS")
+
+    def test_pc_timer_with_stalled_readback(self):
+        from threading import Event
+        from leanwatts_can.pdi.aft import short_samples
+        phase = Phase(rated() + [S(5, .01, 0, 58.4, 55, 53, True)])
+        released = Event()
+        phase.request_release = released.set
+        recipe = CanRecipe.parse(dict(self.r.to_dict(), short_s=.1))
+        with short_samples(phase, recipe, Mock()) as source:
+            for _ in range(6):
+                next(source)
+            self.assertTrue(phase.started)
+            self.assertTrue(released.wait(1))
+
+    def test_abort_requests_release_and_missing_interlock_prevents_start(self):
+        from leanwatts_can.pdi.aft import short_samples
+        phase = Phase(rated() + [S(5, .01, 0, 58.4, 55, 53, True)])
+        phase.release_armed = Mock(return_value=False)
+        with self.assertRaisesRegex(CycleAbort, "not armed"):
+            with short_samples(phase, self.r, Mock()) as source:
+                list(source)
+        self.assertFalse(hasattr(phase, "started"))
+        phase.release_armed.return_value = True
+        with self.assertRaisesRegex(CycleAbort, "operator"):
+            with short_samples(phase, self.r, Mock()) as source:
+                for _ in range(6):
+                    next(source)
+                raise CycleAbort("operator stop")
+        self.assertTrue(phase.released)
 
     def test_release_and_restoration_required(self):
         self.driver.independent_release = False

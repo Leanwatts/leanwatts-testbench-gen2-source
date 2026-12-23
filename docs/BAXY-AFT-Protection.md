@@ -18,6 +18,8 @@ The current bridge limits requests to 58.4 V and 55 A. The standard Maynuo drive
 
 A station driver must establish readiness for each phase, coordinate exclusive stimulus control with the station, provide fresh readbacks, enforce automatic short release independently of the PC, and verify restoration on exit. Unconfirmed restoration or a protection failure stops the run. The [M97 manual](https://www.maynuo.eu/_downloads/b01cd9e5617fbb5e4b7f04e7c2cb6d03#page=43) and [M98 manual](https://www.scribd.com/document/551243143/M9812-Maynuo-Electronic-Load-2012050437183497) document command 26. Neither establishes timed release for the M8437B.
 
+For short testing the PC arms a release timer before the start request and requests release on every exit path. The driver must confirm a separate armed release deadline first. It must accept an idempotent, thread-safe release request even while a read is pending. The [Maynuo M97 communication protocol](https://www.dc-electronic-load.com/maynuo-m97-programmable-electronic-load-communication-protocol/) identifies Short mode as 26 and Input OFF as 43. It does not document a separate Short OFF command or confirm that toggling 26 returns this instrument to loaded CV. The GUI needs readback of the transition and five stable readings under load to verify recovery.
+
 The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
 ## Recorded file format
