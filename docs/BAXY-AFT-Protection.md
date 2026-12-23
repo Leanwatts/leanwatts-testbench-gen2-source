@@ -22,6 +22,18 @@ In 1.2.20 the commissioned BAXY 16S station (Maynuo model 140, firmware 42) auto
 
 The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
+## Version 1.2.23
+
+In Recipes → Edit recipe, choose **Basic tests only** and Save to clear the eight optional checks without changing the operating points. Step 3 controls SOC echo and LCD, step 5 short and current limit, step 8 voltage limit and cutoff, and step 9 CAN timeout and restart. Disabling SOC also disables LCD. Disabling timeout also disables restart. Re-enable dependent checks explicitly. Existing recipes keep their selections. New switches default to enabled.
+
+Basic checks retain station and charger identity, firmware, OCV, both operating points, controlled unloading, load OFF, CAN STOP, local control and final DC verification. A basic pass with skipped checks remains AFT INCOMPLETE. It does not qualify the skipped protections. The full CSV identifies skipped checks and the Excel summary uses the saved attempt settings.
+
+The station inserts verified intermediate requests between unload targets. Step 7 limits each reduction to 2–4 A (default 3 A) with a separate timeout at each request. Step 9 controls open-circuit recovery after load OFF (4–15 seconds, default 8). These are maximum waits. The station proceeds when it verifies the result.
+
+Steps 6 and 7 have independent dip windows for current reduction before Point 2 and each unload target. The initial window starts when the station requests the reduction. Each defaults to 1.5 seconds for new and saved recipes. Set 0 for immediate review or up to 2 seconds. The normal step timeout still applies.
+
+With positive load current, a dip up to 0.5 V below the lower tolerance boundary (at most 2 V below CV) can settle. At 57 V ± 1 V the lowest reading eligible to wait is 55.5 V. Voltage must return to 56–58 V within the window. A dip resets confirmation. Two regulated in-band readings with distinct fresh CAN reports must confirm current before proceeding. Upper excursions, deeper or sustained dips, lost load control, faults and electrical trips still stop the run. Check the full CSV for the minimum and verification outcome of each settling event. Confirm behavior on a supervised unit before batch use.
+
 ## Version 1.2.22
 
 In Recipes, open Edit recipe. Clear **Run short circuit and recovery** in step 5 and save to continue from Point 1 without a Short command. Step 5 also controls current limiting. Step 8 controls voltage limiting and voltage cutoff. All four tests start enabled for older recipes and after Restore Defaults. The rated preset preserves your choices.

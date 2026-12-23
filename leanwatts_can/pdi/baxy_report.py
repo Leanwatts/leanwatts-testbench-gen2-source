@@ -49,8 +49,10 @@ def specification(recipe):
         ("Setpoint 1", point("1", v("current"))),
         ("Setpoint 2", point("2", v("current2") if r.get("current2") else v("current"))),
         ("Protection limits", f"< {v('trip_v')} V, ≤ {v('maximum')} A, ≤ {v('max_w')} W"),
-        ("SOC display and echo", f"{v('soc1')}% then {v('soc2')}%"),
-        ("CAN timeout", f"{v('pause_s')} s pause, then restart"),
+        ("SOC display and echo", "Disabled in recipe" if r.get("run_soc") is False else
+         f"{v('soc1')}% then {v('soc2')}%" + (" (LCD skipped)" if r.get("run_lcd") is False else "")),
+        ("CAN timeout", "Disabled in recipe" if r.get("run_timeout") is False else
+         f"{v('pause_s')} s pause" + (", no restart" if r.get("run_restart") is False else ", then restart")),
         ("Final STOP", "≤ 0.10 V for five readings"),
         *((label, "Disabled in recipe" if r.get("run_" + key) is False else value)
           for key, (label, value) in zip(PROTECTIONS, checks)),
@@ -65,6 +67,8 @@ def verdict(a):
     statuses = [(evidence.get(k) or {}).get("status") for k in ("short", "clamp", "voltage", "cutoff")]
     if "FAIL" in statuses:
         return "FAIL"
+    if any(s.get("state") == "SKIPPED" for s in ((a.get("details") or {}).get("aft_steps") or {}).values()):
+        return "INCOMPLETE"
     return "PASS" if all(x == "PASS" for x in statuses) else "INCOMPLETE"
 
 
@@ -119,7 +123,12 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
             notes.insert(0, f'CAN {num(c["dc_v"],1)} V')
         soc = c.get("soc_echoes") or []
         screen = "—"
-        if soc:
+        skipped = {key for key, step in (d.get("aft_steps") or {}).items() if step.get("state") == "SKIPPED"}
+        if "soc" in skipped:
+            screen = "SKIPPED"
+        elif "lcd" in skipped:
+            screen = "Echo only / LCD SKIPPED"
+        elif soc:
             screen = check(c.get("lcd_confirmed")) if soc == [r.get("soc1"), r.get("soc2")] else "Check"
             if screen == "—":
                 screen = "Echo only"
@@ -148,8 +157,8 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
         values.extend([firmware_hex(c.get("firmware")), m.get("ocv_v"), check(c.get("verified")), screen,
                        *operating_values(t), *protection[:3], *operating_values(u),
                        peak, *protection[3:],
-                       check(c.get("timeout_verified")) if "timeout_verified" in c else "Not run",
-                       check(c.get("restart_verified")) if "restart_verified" in c else "Not run",
+                       "SKIPPED" if "timeout" in skipped else check(c.get("timeout_verified")) if "timeout_verified" in c else "Not run",
+                       "SKIPPED" if "restart" in skipped else check(c.get("restart_verified")) if "restart_verified" in c else "Not run",
                        check(c.get("stopped"))])
         records.append(values + [result, " / ".join(dict.fromkeys(notes))])
     return dates, left, right, specs, headers, records

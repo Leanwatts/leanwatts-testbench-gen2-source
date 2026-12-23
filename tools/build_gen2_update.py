@@ -42,6 +42,17 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.23
+- BAXY Recipes > Edit recipe > Basic tests only > Save disables the eight
+  optional checks in steps 3, 5, 8 and 9. AFT remains incomplete when skipped.
+  Both operating points and verified shutdown remain mandatory.
+- Unload uses verified intermediate steps (default maximum reduction 3 A).
+  Step 9 includes the recovery timeout after load OFF.
+- BAXY recipes have separate voltage dip windows for reducing current before
+  Point 2 (step 6) and at each unload step (step 7). Default 1.5 s, range
+  0 to 2 s. Zero restores immediate review. A dip cannot count as a pass.
+  The existing electrical trips, step timeouts and shutdown checks stay active.
+
 WHAT IS NEW IN 1.2.22
 - BAXY recipe step 5 can skip Short and recovery or current limiting. Step 8
   can skip voltage limiting or cutoff. Clear the relevant checkbox and save.

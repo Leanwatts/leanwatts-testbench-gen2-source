@@ -35,8 +35,9 @@ STEPS = (
         ("timeout", "OCV timeout (s)", 120, 30, 240, 1),
         ("voltage_tolerance", "OCV and transition tolerance (± V)", 1, 0.1, 2, 0.1),
     )),
-    ("3  SOC", "Watch both percentages on the charger LCD. The station checks each CAN echo. "
-     "Confirm the display after shutdown.", (
+    ("3  SOC", "LCD confirmation requires both SOC echoes. CAN identity and electrical trips always run.", (
+        ("run_soc", "Run SOC echo test", True, 0, 1, 1),
+        ("run_lcd", "Confirm SOC on LCD after shutdown", True, 0, 1, 1),
         ("soc1", "First display (%)", 25, 0, 100, 1),
         ("soc2", "Second display (%)", 75, 0, 100, 1),
         ("soc_s", "Timeout per SOC echo (s)", 8, 3, 8, 1),
@@ -61,7 +62,7 @@ STEPS = (
         ("clamp_min", "Minimum limited output (A)", 53, 53, 55, 0.1),
         ("clamp_max", "Maximum limited output (A)", 55, 53, 55, 0.1),
     )),
-    ("6  Point 2", "Reduce current before raising voltage. Grade the second five-reading average independently.", (
+    ("6  Point 2", "Reduce current before raising voltage. Brief dips during reduction must recover before raising CV. Zero seconds stops on the first dip.", (
         ("cv2", "Setpoint 2 voltage (V)", 54, 51, 57, 0.1),
         ("current2", "Setpoint 2 current (A)", 0, 0, 55, 0.1),
         ("v2_min", "Minimum voltage (V)", 53, 45, 59, 0.1),
@@ -69,14 +70,17 @@ STEPS = (
         ("a2_min", "Minimum current (A)", 8, 0.1, 56, 0.1),
         ("a2_max", "Maximum current (A)", 12, 0.1, 56, 0.1),
         ("point2_s", "Point 2 timeout (s)", 120, 10, 120, 1),
+        ("transition_dip_s", "Current reduction dip window (s)", 1.5, 0, 2, 0.1),
     )),
-    ("7  Unload", "Keep CV active. Verify each lower CAN current before load OFF. Steps at or above the request are skipped.", (
+    ("7  Unload", "Verify each lower CAN current at constant voltage. Brief dips must recover within the step timeout. Zero seconds stops on the first dip.", (
         ("down1", "First reduction (A)", 40, 8, 50, 1),
         ("down2", "Second reduction (A)", 25, 7, 45, 1),
         ("down3", "Third reduction (A)", 10, 6, 40, 1),
         ("down4", "Final current (A)", 5, 3, 5, 1),
         ("current_tolerance", "Transition and unload tolerance (± A, capped at 2)", 2, 0.1, 5, 0.1),
         ("down_s", "Timeout per step (s)", 8, 4, 15, 1),
+        ("unload_dip_s", "Voltage dip window per step (s)", 1.5, 0, 2, 0.1),
+        ("unload_step_a", "Maximum reduction per request (A)", 3, 2, 4, 1),
     )),
     ("8  Voltage + cutoff", "Clear a test to skip it. Skipped tests leave AFT incomplete. "
      "The station voltage trip always applies.", (
@@ -87,9 +91,10 @@ STEPS = (
         ("cutoff_low", "Minimum cutoff voltage (V)", 58.3, 58.0, 58.8, 0.1),
         ("cutoff_high", "Maximum cutoff voltage (V)", 58.6, 58.3, 58.9, 0.1),
     )),
-    ("9  Timeout + STOP", "Turn the load OFF. Pause START and SOC. Verify loss of charger messages and voltage decay. "
-     "Restart once at up to 5 A only after five readings at or below 0.1 V. "
-     "Repeat STOP and verify output, input OFF and local control.", (
+    ("9  Timeout + STOP", "Restart requires verified timeout and discharge. Load OFF, STOP, local control and output verification always run.", (
+        ("run_timeout", "Run CAN timeout test", True, 0, 1, 1),
+        ("run_restart", "Test restart after verified timeout", True, 0, 1, 1),
+        ("off_wait_s", "Load OFF recovery timeout (s)", 8, 4, 15, 1),
         ("pause_s", "CAN pause (s)", 15, 5, 30, 1),
         ("decay_s", "Extra discharge time (s)", 5, 1, 12, 1),
         ("restart_s", "Restart timeout (s)", 15, 5, 15, 1),
@@ -134,6 +139,12 @@ class CanRecipe(Recipe):
     run_clamp: bool = True
     run_voltage: bool = True
     run_cutoff: bool = True
+    run_soc: bool = True
+    run_lcd: bool = True
+    run_timeout: bool = True
+    run_restart: bool = True
+    off_wait_s: int = 8
+    unload_step_a: int = 3
     short_can_s: float = 5
     short_zero_a: float = 0.05
     recovery_s: float = 6
@@ -146,6 +157,8 @@ class CanRecipe(Recipe):
     down3: int = 10
     down4: int = 5
     down_s: int = 8
+    transition_dip_s: float = 1.5
+    unload_dip_s: float = 1.5
     pause_s: int = 15
     decay_s: int = 5
     firmware: int = EXPECTED_FIRMWARE
@@ -203,6 +216,10 @@ class CanRecipe(Recipe):
                     key = f"{unit}{n}_{edge}"
                     if key not in data:
                         values[key] = round(bound, 6)
+        if not values["run_soc"]:
+            values["run_lcd"] = False
+        if not values["run_timeout"]:
+            values["run_restart"] = False
         r = cls(**values, peak_min=values["minimum"] - 0.000001)
         if not 50 <= r.cv1 < r.cv2 < r.request_v < r.trip_v <= 59:
             raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
@@ -327,10 +344,15 @@ class CanInspection(PdiService):
         if not info.get("verified"):
             reasons.append("CAN identity unverified")
         if outcome.status == "complete":
-            if info.get("soc_echoes") != [recipe.soc1, recipe.soc2] or not info.get("lcd_confirmed"):
+            if ((recipe.run_soc and info.get("soc_echoes") != [recipe.soc1, recipe.soc2])
+                    or (recipe.run_lcd and not info.get("lcd_confirmed"))):
                 reasons.append("Check the SOC echo and LCD")
-            if not info.get("timeout_verified") or not info.get("restart_verified"):
+            if ((recipe.run_timeout and not info.get("timeout_verified"))
+                    or (recipe.run_restart and not info.get("restart_verified"))):
                 reasons.append("CAN timeout or restart unverified")
+            for key in ("soc", "lcd", "timeout", "restart"):
+                if not getattr(recipe, "run_" + key) and det["aft_steps"].get(key, {}).get("state") != "SKIPPED":
+                    reasons.append(f"Missing skip record for {key}")
             for point in (1, 2):
                 samples = [q for q in outcome.rows if q.get("stable") and q.get("point") == point]
                 if len(samples) != 5:
@@ -409,6 +431,8 @@ class CanInspection(PdiService):
                        "Recovery interrupted", "Short review reason"])
         header.extend(COLUMNS)
         header.extend(["Short CAN timeout s", "Short shutdown threshold A", "Short CAN peak A"])
+        header.extend(["Point 2 dip window s", "Unload dip window s", "Current reduction voltage dips"])
+        header.extend(["Maximum unload step A", "Load OFF wait s", "Skipped checks", "Intermediate unload A"])
         report = [header]
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
@@ -444,5 +468,12 @@ class CanInspection(PdiService):
                                    for field in ("ac_min_v", "ac_max_v"))]
                           + [r.get(k) for _, k in extra] + [short.get(k) for k in short_metrics]
                           + report_values(d.get("protection") or {})
-                          + [r.get("short_can_s"), r.get("short_zero_a", r.get("zero_a")), can.get("short_can_peak_a")])
+                          + [r.get("short_can_s"), r.get("short_zero_a", r.get("zero_a")), can.get("short_can_peak_a"),
+                             r.get("transition_dip_s"), r.get("unload_dip_s"),
+                             " | ".join(f"{x['step']} {x['minimum_v']:.3f} V " +
+                                        ("verified" if x["recovered"] else "unverified")
+                                        for x in can.get("voltage_dips", [])),
+                             r.get("unload_step_a"), r.get("off_wait_s"),
+                             ", ".join(k for k, v in d.get("aft_steps", {}).items() if v.get("state") == "SKIPPED"),
+                             " / ".join(str(x["measured"]) for x in can.get("unload_ramp", []))])
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

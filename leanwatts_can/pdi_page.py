@@ -140,7 +140,7 @@ class RecipeDialog(QDialog):
                 def show_plan():
                     steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
                     QMessageBox.information(self, "AFT qualification plan",
-                                            steps + "\n\nChoose protection tests in steps 5 and 8. Skipped or blocked checks leave AFT incomplete. "
+                                            steps + "\n\nChoose optional tests in steps 3, 5, 8 and 9. Skipped or blocked checks leave AFT incomplete. "
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
@@ -196,7 +196,31 @@ class RecipeDialog(QDialog):
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
-            for key, fields in (("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
+            self.basic_button = QPushButton("Basic tests only")
+            self.basic_button.setToolTip("Keep identity, OCV, both operating points, controlled unload and verified shutdown. Save to apply.")
+            def basic_only():
+                for box in self.checks.values():
+                    box.setChecked(False)
+            self.basic_button.clicked.connect(basic_only)
+            options = QHBoxLayout()
+            options.addWidget(self.basic_button)
+            self.optional_status = caption()
+            options.addWidget(self.optional_status, 1)
+            body.addLayout(options)
+            def refresh_options():
+                for parent_key, child in (("run_soc", "run_lcd"), ("run_timeout", "run_restart")):
+                    enabled = self.checks[parent_key].isChecked()
+                    self.checks[child].setEnabled(enabled)
+                    if not enabled:
+                        self.checks[child].setChecked(False)
+                count = sum(not box.isChecked() for box in self.checks.values())
+                self.optional_status.setText(f"{count} skipped • AFT incomplete • Save to apply" if count else "All optional checks enabled")
+            for box in self.checks.values():
+                box.toggled.connect(refresh_options)
+            refresh_options()
+            for key, fields in (("run_soc", ("soc1", "soc2", "soc_s")),
+                                ("run_timeout", ("pause_s", "decay_s")), ("run_restart", ("restart_s",)),
+                                ("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
                                 ("run_clamp", ("clamp_min", "clamp_max")),
                                 ("run_voltage", ("max_voltage",)), ("run_cutoff", ("cutoff_low", "cutoff_high"))):
                 for name in fields:
