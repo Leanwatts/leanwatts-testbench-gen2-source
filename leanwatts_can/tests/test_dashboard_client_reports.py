@@ -28,6 +28,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.posts.append((self.path, self.headers.get("Idempotency-Key"), body))
+        status = {"file-gone0000": 404, "file-method00": 405, "file-large000": 413, "file-bad00000": 422}.get(body["client_file_id"], 201)
+        self.answer(status, json.dumps({"id": 1, "client_file_id": body["client_file_id"], "status": "queued"}).encode())
+
     def do_GET(self):
         self.server.hits.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
         def err(status, code):
@@ -39,6 +45,7 @@ class Handler(BaseHTTPRequestHandler):
             P + "/work-orders/WO-S00473/report/csv": lambda: self.answer(200, CSV, "text/csv; charset=utf-8"),
             P + "/serials/WO-S00473-1-001/test-report": lambda: self.answer(200, json.dumps(serial_report()).encode()),
             P + "/serials/WO-S00473-1-001/test-report/pdf": lambda: self.answer(200, PDF, "application/pdf"),
+            P + "/work-orders/WO-S00473/archive": lambda: self.answer(200, b'{"connected": false, "files": []}'),
             P + "/work-orders/WO-NONE/report": lambda: err(404, "unknown_work_order"),
             P + "/work-orders/WO-NONE/report/pdf": lambda: err(404, "unknown_work_order"),
             P + "/work-orders/WO-405/report": lambda: err(405, "method_not_allowed"),
@@ -57,7 +64,7 @@ class ReportCalls(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        cls.server.hits = []
+        cls.server.hits, cls.server.posts = [], []
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.client = DashboardClient(f"http://127.0.0.1:{cls.server.server_address[1]}", KEY, allow_loopback_http=True, timeout=5)
 
@@ -81,6 +88,18 @@ class ReportCalls(unittest.TestCase):
         path, headers = self.server.hits[-1]
         self.assertEqual(headers["x-api-key"], KEY)
         self.assertNotIn(KEY, path)
+
+    def test_an_archive_file_goes_with_its_id_and_an_old_ops_is_not_a_refusal(self):
+        body = {"filename": "a_Full.csv", "content_base64": "A" * (3 * 1024 * 1024)}     # over the cap of the other calls
+        self.assertEqual(self.client.post_archive_file(body, "file-ok000000")["status"], "queued")
+        path, key, sent = self.server.posts[-1]
+        self.assertEqual((path, key, sent["client_file_id"]), (P + "/archive-files", "file-ok000000", "file-ok000000"))
+        for name, kind in (("file-gone0000", "not_deployed"), ("file-method00", "not_deployed"), ("file-large000", "too_large"),
+                           ("file-bad00000", "rejected")):
+            self.assertEqual(self.refused(self.client.post_archive_file, {}, name).kind, kind)
+        self.assertEqual(self.refused(self.client.post_report, {"report": "A" * (3 * 1024 * 1024)}, "r-1").kind, "too_large")
+        self.assertIs(self.client.work_order_archive("WO-S00473")["connected"], False)
+        self.assertEqual(self.refused(self.client.work_order_archive, "WO-OLD").kind, "not_deployed")
 
     def test_a_missing_item_is_not_taken_for_an_old_ops(self):
         self.assertEqual(self.refused(self.client.work_order_test_report, "WO-NONE").kind, "not_found")

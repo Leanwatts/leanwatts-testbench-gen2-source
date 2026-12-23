@@ -403,6 +403,35 @@ def unsent_text(pending, refused=0):
     return " ".join(parts)
 
 
+def unsent_files_text(pending, refused=0):
+    parts = []
+    if pending:
+        parts.append("1 report file is waiting to be sent to the archive." if pending == 1 else
+                     f"{pending} report files are waiting to be sent to the archive.")
+    if refused:
+        parts.append(f"{refused} report file{' was' if refused == 1 else 's were'} not archived: refused by Ops or over 8 MB.")
+    return " ".join(parts)
+
+
+def drive_folder(answer, work_order):
+    """The Drive folder of a work order from Ops's answer, or ValueError with what to tell the operator. Only an address
+    on drive.google.com is ever opened."""
+    if answer.get("connected") is not True:
+        raise ValueError("Ops is not connected to Google Drive yet. Ask an admin.")
+    url = answer.get("folder_url")
+    if not url:
+        raise ValueError(f"The files of {work_order} are waiting to be saved in Drive. Try again later." if answer.get("files")
+                         else f"No files of {work_order} are in Drive yet.")
+    try:
+        parts = urlsplit(url) if isinstance(url, str) and url.isascii() and url.isprintable() and "\\" not in url else None
+        safe = parts is not None and parts.scheme == "https" and parts.netloc == "drive.google.com"
+    except ValueError:
+        safe = False
+    if not safe:
+        raise ValueError("Ops sent an address that is not a Google Drive folder. It was not opened.")
+    return url
+
+
 # ------------------------------------------------------------------ failures
 @dataclass(frozen=True)
 class Failure:

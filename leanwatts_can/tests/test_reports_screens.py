@@ -18,7 +18,7 @@ from leanwatts_can import test_reports_jobs as jobs
 from leanwatts_can import test_reports_page as trp
 from leanwatts_can import theme
 from leanwatts_can.dashboard_client import DashboardError
-from reports_fakes import CSV, PDF, WO, FakeClient, attempt, report, serial_report
+from reports_fakes import CSV, DRIVE, PDF, WO, FakeClient, attempt, report, serial_report
 from test_pdi_support import OEM, PdiTestCase
 
 
@@ -77,6 +77,71 @@ class PageTests(unittest.TestCase):
         self.assertEqual(self.page.tiles["tested"].value.text(), "15")
         self.assertEqual(self.page.filters["review"].text(), "Needs review 3")
         self.assertNotIn(threading.get_ident(), self.client.threads)     # never on the GUI thread
+
+    def drive(self):
+        opened = []
+        self.page.open_url = lambda url: opened.append(url) or True
+        self.page.drive_button.click()
+        self.settle()
+        return opened
+
+    def test_open_in_drive_opens_the_folder_of_the_work_order(self):
+        self.assertFalse(self.page.drive_button.isEnabled())
+        self.show()
+        self.assertEqual(self.drive(), [DRIVE])
+        self.assertEqual(self.names("archive"), [WO])
+        self.assertEqual(self.page.notice.text(), "")
+        self.assertTrue(self.page.drive_button.isEnabled())
+
+    def test_open_in_drive_says_why_when_there_is_nothing_to_open(self):
+        self.show()
+        for change, words in (({"connected": False}, "not connected to Google Drive"),
+                              ({"folder_url": None}, "No files of"),
+                              ({"folder_url": None, "files": [{"name": "x"}]}, "waiting to be saved")):
+            with self.subTest(words):
+                self.client.archive = {"connected": True, "folder_url": DRIVE, "files": [], **change}
+                self.assertEqual(self.drive(), [])
+                self.assertIn(words, self.page.notice.text())
+        self.client.error = DashboardError("not_deployed", 404, "Ops needs an update for this page.")
+        self.assertEqual(self.drive(), [])
+        self.assertIn("needs an update", self.page.notice.text())
+
+    def test_only_a_google_drive_address_is_opened(self):
+        self.show()
+        for url in ("http://drive.google.com/x", "https://drive.google.com.example.com/x", "https://a@drive.google.com/x",
+                    "https://example.com/drive.google.com", "file:///etc/hosts", "https://drive.google.com\\@example.com/x",
+                    "https://drive.google.com:444/x", "https://drive.google.com/a\nb", 7):
+            with self.subTest(url):
+                self.client.archive = {"connected": True, "folder_url": url, "files": []}
+                self.assertEqual(self.drive(), [])
+                self.assertIn("not opened", self.page.notice.text())
+
+    def test_the_browser_does_not_cover_stop_during_a_test(self):
+        self.show()
+        self.page.is_busy = lambda: True
+        self.assertEqual(self.drive(), [])
+        self.assertEqual(self.names("archive"), [])
+        self.assertIn("A test is running", self.page.notice.text())
+
+    def test_another_work_order_drops_the_folder_that_was_asked_for(self):
+        self.client.reports["WO-S00500"] = report(number="WO-S00500")
+        self.show()
+        opened = []
+        self.page.open_url = lambda url: opened.append(url) or True
+        self.client.gate.clear()
+        self.page.drive_button.click()
+        self.page.open_work_order("WO-S00500")
+        self.client.gate.set()
+        self.settle()
+        self.assertEqual(opened, [])
+        self.assertTrue(self.page.drive_button.isEnabled())
+
+    def test_files_waiting_for_the_archive_are_named_apart_from_results(self):
+        self.unsent, self.page.unsent_files = (1, 0), lambda: (3, 1)
+        self.show()
+        self.assertIn("1 result on this bench", self.page.unsent.text())
+        self.assertIn("3 report files are waiting", self.page.unsent.text())
+        self.assertIn("1 report file was not archived", self.page.unsent.text())
 
     def test_without_a_session_it_asks_for_a_work_order(self):
         self.show("")
