@@ -42,6 +42,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.25
+- BAXY recipe step 1 selects work-order, AKASA, both, or the existing
+  shared barcode. Only the work-order serial is checked against Ops.
+  AKASA is compared with CAN. Work-order only skips that comparison.
+  Both labels appear in Excel. Unused order positions remain blank.
+
 WHAT IS NEW IN 1.2.24
 - BAXY now uses the saved OCV and transition tolerance (step 2) when raising
   voltage to Point 2. The five-reading grade and station trips still apply.

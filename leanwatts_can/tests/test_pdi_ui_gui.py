@@ -50,7 +50,8 @@ class PdiGuiTests(unittest.TestCase):
         w.gen1_card.click()
         self.assertEqual(w.pdi_page.variant, "baxy")
         self.assertEqual(w.pdi_controller.service.list_sessions(), [])
-        self.assertTrue(w.pdi_page.akasa_serial.isHidden())
+        self.assertFalse(w.pdi_page.akasa_serial.isHidden())
+        self.assertFalse(w.pdi_page.akasa_serial.isEnabled())
         w.pdi_recipes.refresh()
         self.assertIn("4855", w.pdi_recipes.heading.text())
         w.pdi_controller.open_session(mode="individual", operator=OP)
@@ -132,6 +133,28 @@ class PdiGuiTests(unittest.TestCase):
                 self.assertEqual(values["minimum"], 9)
             else:
                 self.assertNotIn("minimum", values)
+
+    def test_scan_selection_controls_adjacent_fields_and_clears_old_labels(self):
+        from leanwatts_can.pdi_page import RecipeDialog
+        w = self.window
+        w.pdi_variant.setCurrentIndex(1)
+        w.gen1_card.click()
+        p = w.pdi_page
+        for mode, wo, ak in (("both", True, True), ("akasa", False, True),
+                             ("work_order", True, False), ("shared", True, False)):
+            editor = RecipeDialog(w.pdi_controller.service)
+            self.addCleanup(editor.deleteLater)
+            editor.scan_mode.setCurrentIndex(editor.scan_mode.findData(mode))
+            editor._save()
+            p._load_recipe()
+            self.assertFalse(p.oem_serial.isHidden() or p.akasa_serial.isHidden())
+            self.assertFalse(p.oem_serial.text() or p.akasa_serial.text())
+            p._on_active(True)
+            self.assertFalse(p.oem_serial.isEnabled() or p.akasa_serial.isEnabled())
+            p._on_active(False)
+            self.assertEqual((p.oem_serial.isEnabled(), p.akasa_serial.isEnabled()), (wo, ak))
+            p.oem_serial.setText("OLD")
+            p.akasa_serial.setText("OLD")
 
     def test_live_aft_serial_timestamp_and_readings(self):
         from PySide6.QtCore import Qt

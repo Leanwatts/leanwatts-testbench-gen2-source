@@ -68,6 +68,7 @@ class Profile:
 class Receiver:
     def __init__(self, profile, recipe, serial):
         self.p, self.r, self.serial = profile, recipe, serial
+        self.device_serial = None
         self.info = dict(verified=False, stopped=False)
         self.info["adapter"] = recipe.adapter
         self.limit = min(5, recipe.current)
@@ -162,8 +163,16 @@ class Receiver:
                 if not raw or not raw.isascii() or not raw.decode().isprintable():
                     raise CycleAbort("Serial blank or invalid. Programming disabled.")
                 self.info["serial"] = raw.decode()
-                if self.info["serial"] != self.serial:
-                    raise CycleAbort("OEM serial mismatch")
+                if getattr(self.r, "scan_mode", "shared") == "work_order":
+                    self.info["serial_check"] = "SKIPPED"
+                elif self.info["serial"] != self.serial:
+                    self.info["serial_check"] = "MISMATCH"
+                    raise CycleAbort("AKASA serial mismatch" if getattr(self.r, "scan_mode", "shared") != "shared" else "OEM serial mismatch")
+                else:
+                    self.info["serial_check"] = "MATCH"
+                if self.device_serial is not None and self.device_serial != self.info["serial"]:
+                    raise CycleAbort("Charger serial changed during test")
+                self.device_serial = self.info["serial"]
                 self.matches += 1
             self.seen[kind] = now
         if stopping or paused:
@@ -263,7 +272,7 @@ class Session(Thread):
                 if now - due > .5:
                     raise CycleAbort("Station watchdog timeout")
                 if not rx.info["verified"] and now-begin > r.identity_s:
-                    raise CycleAbort("Waiting for IDs, firmware and exact OEM serial timed out")
+                    raise CycleAbort("Waiting for CAN IDs, firmware and stable charger identity timed out")
                 if now >= due:
                     if self.done.is_set() or self.cancel.is_set():
                         break
@@ -449,8 +458,13 @@ class StationCycle(PdiCycle):
                        and abs(sample.cv_set - self.first_v)<.005, "Load changed during identification")
             self.stop.wait(.05)
         self.guard()
-        self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, OEM {w.rx.serial}")
-        self.aft("can", "PASS", "3 IDs / serial matched")
+        self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, CAN serial {w.rx.info['serial']}")
+        if self.r.scan_mode == "work_order":
+            self.aft("can", "PASS", "3 IDs / AKASA match skipped")
+            self.aft("serial", "SKIPPED", "AKASA comparison disabled")
+        else:
+            self.aft("can", "PASS", "3 IDs / serial matched")
+            self.aft("serial", "PASS", "Matched CAN")
         self.aft("fw", "PASS", firmware_hex(w.rx.info["firmware"]))
         self.aft("ocv", value="Stabilizing")
         super().collect_ocv()
@@ -495,6 +509,8 @@ class StationCycle(PdiCycle):
                 r = self.r
                 short_notice = ""
                 skipped = [name for key, name in TEST_NAMES.items() if not getattr(r, "run_" + key)]
+                if r.scan_mode == "work_order":
+                    skipped.append("AKASA barcode match")
                 if skipped:
                     short_notice = "Skipping " + ", ".join(skipped) + ". AFT will be incomplete. "
                 if r.run_lcd:

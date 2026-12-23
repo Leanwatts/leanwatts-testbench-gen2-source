@@ -22,6 +22,14 @@ In 1.2.20 the commissioned BAXY 16S station (Maynuo model 140, firmware 42) auto
 
 The initial recipe allows 3 seconds for a short and 6 seconds for recovery. The provisional zero threshold is 0.05 A, regulated ceiling 58.6 V, and cutoff interval 58.3–58.6 V. These grading values cannot override the voltage, current or power trips.
 
+## Version 1.2.25 local candidate
+
+In Recipes → Edit recipe → 1 CAN + EIC → Serial scans, select the labels to scan and save. The default shared barcode retains the previous one-label comparison. Select Work-order + AKASA serials for two separate labels. Enter advances to the next required scan. A change in mode clears both fields.
+
+The work-order scan is checked against the order list and range. The AKASA label must match the CAN identity. Work-order only skips the AKASA comparison and records it as skipped. CAN ID, firmware, consistent device serial, electrical limits and shutdown verification remain active. AKASA-only runs do not count against work-order positions.
+
+Excel includes both scanned labels, the observed CAN serial and the comparison outcome. Unused positions within the selected range are blank. Saved failures are retained. An AKASA-only result has no work-order position and appears after the range.
+
 ## Version 1.2.24
 
 The voltage ramp into Point 2 uses the saved **OCV and transition tolerance** in step 2. For 53 V to 57 V with ±1 V, transient readings must stay within 52–58 V and the regulated reading must be within 56–58 V. The five fresh Point 2 measurements still use their own grading limits in step 6. Station trips and shutdown checks remain active. The AKASA transition keeps its ±0.5 V band.

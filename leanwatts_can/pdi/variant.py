@@ -15,11 +15,13 @@ from .recipe import Recipe
 from .service import Callbacks, PdiService
 
 EXPECTED_FIRMWARE = 0x42  # Confirmed BAXY 16S firmware byte.
+SCAN_MODES = {"shared": "Single shared barcode (legacy)", "both": "Work-order + AKASA serials",
+              "work_order": "Work-order serial only", "akasa": "AKASA serial only"}
 
 # Keep the editor, summary, snapshots and validation in execution order.
 STEPS = (
     ("1  CAN + EIC", "Check the adapter, Maynuo and EIC. START at up to 5 A with the load OFF. "
-     "Verify all three CAN IDs, firmware and the scanned OEM serial.", (
+     "Work-order serial checks Ops. AKASA serial checks CAN. Shared uses one label for both.", (
         ("index", "CAN adapter index", 0, 0, 31, 1),
         ("identity_s", "CAN identification timeout (s)", 12, 5, 12, 1),
         ("firmware", "Expected firmware", EXPECTED_FIRMWARE, 0, 255, 1),
@@ -105,6 +107,7 @@ FIELDS = tuple(field for _, _, group in STEPS for field in group)
 
 @dataclass(frozen=True)
 class CanRecipe(Recipe):
+    scan_mode: str = "shared"
     cv1: float = 52
     cv2: float = 54
     voltage_tolerance: float = 1
@@ -178,7 +181,8 @@ class CanRecipe(Recipe):
         return tuple(getattr(self, f"{unit}{n}_{edge}") for unit in ("v", "a") for edge in ("min", "max"))
 
     def to_dict(self):
-        return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, **{k: getattr(self, k) for k, *_ in FIELDS}}
+        return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, "scan_mode": self.scan_mode,
+                **{k: getattr(self, k) for k, *_ in FIELDS}}
 
     @classmethod
     def parse(cls, data):
@@ -194,7 +198,10 @@ class CanRecipe(Recipe):
         # Older recipes had one shutdown threshold for both short and cutoff.
         if "short_zero_a" not in data and "zero_a" in data:
             data = dict(data, short_zero_a=data["zero_a"])
-        values = {"adapter": adapter}
+        mode = data.get("scan_mode", "shared")
+        if not isinstance(mode, str) or mode not in SCAN_MODES:
+            raise ValueError("Choose a serial scan mode.")
+        values = {"adapter": adapter, "scan_mode": mode}
         for k, label, default, lo, hi, step in FIELDS:
             x = data.get(k, default)
             if type(default) is bool:
@@ -432,7 +439,8 @@ class CanInspection(PdiService):
         header.extend(COLUMNS)
         header.extend(["Short CAN timeout s", "Short shutdown threshold A", "Short CAN peak A"])
         header.extend(["Point 2 dip window s", "Unload dip window s", "Current reduction voltage dips"])
-        header.extend(["Maximum unload step A", "Load OFF wait s", "Skipped checks", "Intermediate unload A"])
+        header.extend(["Maximum unload step A", "Load OFF wait s", "Skipped checks", "Intermediate unload A",
+                       "Work-order serial", "AKASA serial", "CAN serial comparison"])
         report = [header]
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
@@ -475,5 +483,7 @@ class CanInspection(PdiService):
                                         for x in can.get("voltage_dips", [])),
                              r.get("unload_step_a"), r.get("off_wait_s"),
                              ", ".join(k for k, v in d.get("aft_steps", {}).items() if v.get("state") == "SKIPPED"),
-                             " / ".join(str(x["measured"]) for x in can.get("unload_ramp", []))])
+                             " / ".join(str(x["measured"]) for x in can.get("unload_ramp", [])),
+                             a.get("oem"), a.get("serial") or (a.get("oem") if r.get("scan_mode")=="shared" else ""),
+                             can.get("serial_check")])
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

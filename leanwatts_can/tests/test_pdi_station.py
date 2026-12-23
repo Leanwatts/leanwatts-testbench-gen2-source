@@ -580,6 +580,57 @@ class Test16S(unittest.TestCase):
         self.assertEqual(cells["C5"], "INCOMPLETE")
         self.assertGreaterEqual(list(cells.values()).count("SKIPPED"), 8)
 
+    def _test_scans(self, mode, akasa, oem, mismatch=False):
+        from leanwatts_can.tests.test_pdi_support import OP
+        svc = self.b.svc
+        svc.save_recipe(dict(scan_mode=mode, run_soc=False, run_timeout=False, run_short=False,
+                             run_clamp=False, run_voltage=False, run_cutoff=False))
+        unit = "WO-S00479-1-002"
+        session = svc.open_session(mode="wo", work_order="WO-S00479", operator=OP,
+                                   first=1, last=3, worklist={"serials": [{"serial": unit, "line_seq": 2}]})
+        self.command = svc.recipe().current
+        if mode != "akasa":
+            self.assertEqual(session.scan("EXAMPLE1", "WO-S00479-1-001").status, "oem_not_in_work_order")
+        if mode != "work_order":
+            self.assertEqual(session.scan("", unit).status, "akasa_required")
+        result = self.b.run(session, serial=akasa, oem=oem)
+        if mismatch:
+            self.assertNotEqual(result.result, "PASS")
+            self.assertIn("AKASA serial mismatch", str(result.reasons))
+            self.assertNotIn("on", self.b.loads[-1].commands)
+            return
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(result.shutdown_verified)
+        self.assertEqual(session.scan(akasa, oem).status, "retest_needs_confirm")
+        self.assertEqual(session.coverage()["tested"], int(bool(oem)))
+        dest = self.b.tmp / "scans.xlsx"
+        svc.export_summary(session.id, dest)
+        cells = report_cells(dest)
+        n = "6" if oem else "8"
+        self.assertEqual(cells["B4"], "Work-order serial")
+        self.assertEqual(cells["C4"], "AKASA serial")
+        self.assertEqual(cells["B"+n], oem or "")
+        self.assertEqual(cells["C"+n], akasa)
+        self.assertEqual(cells["D"+n], "INCOMPLETE")
+        for label, value in (("CAN serial", "EXAMPLE1"),
+                             ("CAN serial comparison", "SKIPPED" if mode == "work_order" else "MATCH")):
+            col, = [key[:-1] for key, v in cells.items() if key.endswith("4") and v == label]
+            self.assertEqual(cells[col+n], value)
+        for gap in ("A5", "A7"):
+            self.assertNotIn(gap, cells)
+
+    def test_distinct_scans_match_the_correct_sources(self):
+        self._test_scans("both", "EXAMPLE1", "WO-S00479-1-002")
+
+    def test_wrong_akasa_does_not_energize_load(self):
+        self._test_scans("both", "WRONG", "WO-S00479-1-002", mismatch=True)
+
+    def test_work_order_only_preserves_can_identity(self):
+        self._test_scans("work_order", "", "WO-S00479-1-002")
+
+    def test_akasa_only_cannot_fill_order_positions(self):
+        self._test_scans("akasa", "EXAMPLE1", None)
+
     def test_operating_setpoints(self):
         svc = self.b.svc
         self.assertEqual(svc.recipe().second_current, 10)
@@ -641,7 +692,13 @@ class Test16S(unittest.TestCase):
         self.assertIn("PF 1.00", report)
         self.assertIn("Automated Functional Test", report)
         self.assertIn("54 V, 55 A", report)
-        self.assertEqual(report.count("EXAMPLE1"), 1)
+        cells = report_cells(dest)
+        # Shared barcode is shown in three separate columns, still one attempt.
+        for header in ("Work-order serial", "AKASA serial", "CAN serial"):
+            column, = [ref[:-1] for ref, text in cells.items() if text == header and ref.endswith("4")]
+            self.assertEqual(cells[column + "5"], "EXAMPLE1")
+            self.assertNotIn(column + "6", cells)
+        self.assertEqual(report.count("EXAMPLE1"), 3)
         self.b.svc.export_summary(self.session.id, dest, "Lead & QA", customer="Example Co", work_order="WO-001",
                                   inspector="Inspector <A>", process="Remote", inspection_date="01 Feb 2026")
         report = "\n".join(report_cells(dest).values())
