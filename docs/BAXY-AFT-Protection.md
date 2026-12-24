@@ -30,6 +30,14 @@ The work-order scan is checked against the order list and range. The AKASA label
 
 Excel includes both scanned labels, the observed CAN serial and the comparison outcome. Unused positions within the selected range are blank. Saved failures are retained. An AKASA-only result has no work-order position and appears after the range.
 
+## Version 1.2.27
+
+For BAXY 16S, choose **Recipes → Edit recipe → Basic tests only → Save**. Review the Point 2 current and confirm the independent stop is available. Prior recipes retain their shutdown sequence until edited. Clear **Basic tests only · STOP at Point 2 without unload** in section 7 to restore the monitored ramp and choose optional checks individually.
+
+Basic keeps identity, firmware, OCV and both operating points. At Point 2 the station repeatedly sends CAN STOP with the last current field unchanged and the CV load still connected. It requires at least four STOP transmissions and five consecutive readings of ≤ 0.10 V and < 0.05 A in magnitude within 12 seconds. It then disables the load input, checks for voltage returning and verifies final shutdown and local control. There is no unload ramp, CAN pause or restart. Failed or unverified shutdown requires investigation. Skipped tests leave AFT incomplete.
+
+Verify STOP behavior and output transients on a supervised unit before batch use. The software checks sampled readings and cannot exclude short transients between them.
+
 ## Version 1.2.26
 
 In **Recipes → Edit recipe → 7 Unload**, clear **Run unload checkpoint test** and save to skip the three intermediate recipe targets. **Basic tests only** now clears this switch too. Existing recipes retain their checkpoints until changed. Resetting section 7 restores them.

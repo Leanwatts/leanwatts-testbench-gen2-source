@@ -74,7 +74,8 @@ STEPS = (
         ("point2_s", "Point 2 timeout (s)", 120, 10, 120, 1),
         ("transition_dip_s", "Current reduction dip window (s)", 1.5, 0, 2, 0.1),
     )),
-    ("7  Unload", "Clear to skip the three checkpoint targets. The monitored ramp to final current and shutdown verification always run. Zero dip window stops on the first dip.", (
+    ("7  Unload", "Basic tests only sends CAN STOP at Point 2 and verifies shutdown before load OFF. Otherwise the monitored ramp runs, with optional checkpoint targets.", (
+        ("basic_stop", "Basic tests only · STOP at Point 2 without unload", False, 0, 1, 1),
         ("run_unload", "Run unload checkpoint test", True, 0, 1, 1),
         ("down1", "First reduction (A)", 40, 8, 50, 1),
         ("down2", "Second reduction (A)", 25, 7, 45, 1),
@@ -157,6 +158,7 @@ class CanRecipe(Recipe):
     cutoff_low: float = 58.3
     cutoff_high: float = 58.6
     run_unload: bool = True
+    basic_stop: bool = False
     down1: int = 40
     down2: int = 25
     down3: int = 10
@@ -225,6 +227,8 @@ class CanRecipe(Recipe):
                     key = f"{unit}{n}_{edge}"
                     if key not in data:
                         values[key] = round(bound, 6)
+        if values["basic_stop"] and any(v for k, v in values.items() if k.startswith("run_")):
+            raise ValueError("STOP at Point 2 requires Basic tests only. Clear it to run optional checks.")
         if not values["run_soc"]:
             values["run_lcd"] = False
         if not values["run_timeout"]:
@@ -353,6 +357,8 @@ class CanInspection(PdiService):
         if not info.get("verified"):
             reasons.append("CAN identity unverified")
         if outcome.status == "complete":
+            if recipe.basic_stop and not info.get("point_stop_verified"):
+                reasons.append("Point 2 STOP unverified")
             if ((recipe.run_soc and info.get("soc_echoes") != [recipe.soc1, recipe.soc2])
                     or (recipe.run_lcd and not info.get("lcd_confirmed"))):
                 reasons.append("Check the SOC echo and LCD")
@@ -467,7 +473,7 @@ class CanInspection(PdiService):
             short = (d.get("protection") or {}).get("short") or {}
             report.append(row + [m.get("peak_a"), m.get("max_power_w"), d.get("off_verified"), d.get("local_verified"),
                                  " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"],
-                                 " / ".join(str(r[k]) for k in (("down1","down2","down3","down4")
+                                 "" if r.get("basic_stop") else " / ".join(str(r[k]) for k in (("down1","down2","down3","down4")
                                                                if r.get("run_unload", True) else ("down4",))
                                             if k in r and r[k] < (r.get("current2") or r.get("current", 0))),
                                  " / ".join(str(x["measured"]) for x in can.get("unload", [])),

@@ -623,6 +623,53 @@ class Test16S(unittest.TestCase):
         self.assertIn("Unload checkpoints SKIPPED", str(cells.values()))
         self.assertIn("Controlled unload", str(cells.values()))
 
+    def _basic_recipe(self):
+        svc = self.b.svc
+        svc.save_recipe(dict(svc.operating_preset, basic_stop=True, run_unload=False,
+                             run_soc=False, run_lcd=False, run_timeout=False, run_restart=False,
+                             run_short=False, run_clamp=False, run_voltage=False, run_cutoff=False))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+
+    def test_basic_stops_under_load_no_reduction_or_restart(self):
+        self._basic_recipe()
+        stops = []
+        def capture(*args):
+            if args[-1]:
+                stops.append(self.b.loads[-1].input_on)
+            self.request(*args)
+        self.bus.station_request = capture
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(stops[0] and result.shutdown_verified)
+        self.assertTrue(all(self.bus.commands[self.bus.commands.index(True):]))
+        start = self.bus.requests.index((50, False))
+        self.assertEqual({a for a,stop in self.bus.requests[start:]}, {50})
+        self.assertFalse(self.restarts)
+        can = result.details["can"]
+        self.assertTrue(can["point_stop_verified"])
+        self.assertNotIn("unload_ramp", can)
+        self.assertNotIn("pause_elapsed_s", can)
+        for key in ("unload", "voltage", "cutoff", "timeout", "restart"):
+            self.assertEqual(result.details["aft_steps"][key]["state"], "SKIPPED")
+        dest = self.b.tmp / "point-stop.xlsx"
+        self.b.svc.export_summary(self.session.id, dest)
+        cells = report_cells(dest)
+        self.assertEqual(cells["C5"], "INCOMPLETE")
+        self.assertIn("Point 2 STOP PASS", str(cells.values()))
+
+    def test_basic_rejects_stop_failure_without_restart(self):
+        self._basic_recipe()
+        def fail(*args):
+            if args[-1]:
+                raise RuntimeError("STOP transmission failed")
+            self.request(*args)
+        self.bus.station_request = fail
+        result = self.attempt()
+        self.assertNotEqual(result.result, "PASS")
+        self.assertFalse(result.shutdown_verified)
+        self.assertFalse(self.restarts)
+        self.assertFalse(result.details["can"].get("point_stop_verified"))
+
     def test_skip_unload_keeps_low_current_baseline_for_timeout_and_restart(self):
         svc = self.b.svc
         svc.save_recipe(dict(svc.operating_preset, run_soc=False, run_short=False, run_clamp=False,

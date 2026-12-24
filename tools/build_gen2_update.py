@@ -42,6 +42,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.27
+- Select Basic tests only and Save for CAN STOP under load at Point 2.
+  The station verifies output decay before load OFF, then checks final
+  shutdown and local control. No unload ramp, timeout test or restart.
+  Older recipes keep their existing shutdown sequence until edited.
+
 WHAT IS NEW IN 1.2.26
 - BAXY recipe step 7 can skip unload checkpoints. Basic tests only clears
   that switch too. Existing recipes keep their checkpoints until edited.

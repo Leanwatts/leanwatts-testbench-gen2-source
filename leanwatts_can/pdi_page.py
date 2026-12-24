@@ -202,12 +202,11 @@ class RecipeDialog(QDialog):
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
+            self.basic_stop = self.checks.pop("basic_stop")
+            self.basic_stop.setToolTip("Send CAN STOP with the load connected after Point 2. Verify low output, then switch the load off. No restart.")
             self.basic_button = QPushButton("Basic tests only")
-            self.basic_button.setToolTip("Keep identity, OCV, both operating points, controlled unload and verified shutdown. Save to apply.")
-            def basic_only():
-                for box in self.checks.values():
-                    box.setChecked(False)
-            self.basic_button.clicked.connect(basic_only)
+            self.basic_button.setToolTip("Keep identity, OCV, both operating points and verified STOP. No unload ramp or restart. Save to apply.")
+            self.basic_button.clicked.connect(lambda: self.basic_stop.setChecked(True))
             options = QHBoxLayout()
             options.addWidget(self.basic_button)
             self.section_reset = QPushButton("Reset this section")
@@ -218,6 +217,13 @@ class RecipeDialog(QDialog):
             options.addWidget(self.optional_status, 1)
             body.addLayout(options)
             def refresh_options():
+                direct = self.basic_stop.isChecked()
+                for box in self.checks.values():
+                    box.setEnabled(not direct)
+                    if direct:
+                        box.setChecked(False)
+                for name in ("down4", "unload_step_a", "down_s", "unload_dip_s", "off_wait_s"):
+                    self.spins[name].setEnabled(not direct)
                 for parent_key, child in (("run_soc", "run_lcd"), ("run_timeout", "run_restart")):
                     enabled = self.checks[parent_key].isChecked()
                     self.checks[child].setEnabled(enabled)
@@ -225,6 +231,9 @@ class RecipeDialog(QDialog):
                         self.checks[child].setChecked(False)
                 count = sum(not box.isChecked() for box in self.checks.values())
                 self.optional_status.setText(f"{count} skipped • AFT incomplete • Save to apply" if count else "All optional checks enabled")
+                if direct:
+                    self.optional_status.setText(f"STOP at Point 2 • {count} skipped • AFT incomplete • Save to apply")
+            self.basic_stop.toggled.connect(refresh_options)
             for box in self.checks.values():
                 box.toggled.connect(refresh_options)
             refresh_options()
@@ -303,6 +312,7 @@ class RecipeDialog(QDialog):
         if self.sections:
             values["adapter"] = self.adapter.currentData()
             values["scan_mode"] = self.scan_mode.currentData()
+            values["basic_stop"] = self.basic_stop.isChecked()
             values.update({k: box.isChecked() for k, box in self.checks.items()})
         return values
 
@@ -315,11 +325,15 @@ class RecipeDialog(QDialog):
         self._restore_fields(None)
 
     def _restore_fields(self, keys):
+        if self.sections and (keys is None or "basic_stop" in keys):
+            self.basic_stop.setChecked(False)
         if self.sections and (keys is None or "index" in keys):
             self.adapter.setCurrentIndex(self.adapter.findData("waveshare"))
             self.scan_mode.setCurrentIndex(self.scan_mode.findData("shared"))
         for key, _label, default, *_ in self.fields:
             if keys is not None and key not in keys:
+                continue
+            if key == "basic_stop":
                 continue
             if key in self.checks:
                 self.checks[key].setChecked(default)

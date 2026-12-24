@@ -205,6 +205,9 @@ class Session(Thread):
         self.target = rx.r.current
         self.sent_target = None
         self.unloaded, self.paused = Event(), Event()
+        self.point_stop = Event()
+        self.point_stop_sent = None
+        self.point_stop_count = 0
         self.restart, self.restarted = Event(), Event()
         self.last_tx = self.last_rx = 0
         self.error = ""
@@ -254,11 +257,26 @@ class Session(Thread):
             restarting = False
             while not self.done.is_set() and not self.cancel.is_set():
                 if self.attempted:
-                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set())
+                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set(),
+                            stopping=self.point_stop_sent is not None)
                     self.last_rx = max(rx.seen.values(), default=0)
                 now = monotonic()
                 if now - self.beat > 4:
                     raise CycleAbort("Station watchdog timeout")
+                if self.point_stop.is_set():
+                    # Latched until shutdown. Keep the last current field and
+                    # assert STOP. Never send another START in this attempt.
+                    if now - due > .5:
+                        raise CycleAbort("Point 2 STOP watchdog timeout")
+                    if self.point_stop_sent is None or now >= due:
+                        bus.station_request(p.code, r.request_v, amps, True)
+                        self.last_tx = monotonic()
+                        if self.point_stop_sent is None:
+                            self.point_stop_sent = self.last_tx
+                        self.point_stop_count += 1
+                        due = now + p.period
+                    self.done.wait(.025)
+                    continue
                 if self.paused.is_set():
                     if not self.restart.is_set():
                         self.done.wait(.025)
@@ -517,6 +535,8 @@ class StationCycle(PdiCycle):
                     short_notice += f"Watch for {r.soc1}% then {r.soc2}% SOC. "
                 if r.run_timeout:
                     short_notice += "The load stays OFF during the CAN timeout check. "
+                if r.basic_stop:
+                    short_notice += "CAN STOP at Point 2 with the load connected. No ramp or restart. "
                 if r.run_short and (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
                     short_notice += (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
                                     f"Short CAN timeout {r.short_can_s:g} s, shutdown at ≤ {r.short_zero_a:g} A. "
@@ -698,12 +718,57 @@ class StationCycle(PdiCycle):
                 previous = target
         self.guard()
 
+    def _basic_stop(self):
+        w = self.worker
+        self.guard()
+        self.check(w.rx.info["verified"] and w.sent_target and w.sent_target[0] == self.r.second_current,
+                   "Point 2 current request unverified")
+        self.aft("point_stop", value="Sending STOP with load connected")
+        self.log("Basic tests: CAN STOP at Point 2. Checking output before load OFF.")
+        start = monotonic()
+        w.point_stop.set()
+        low = 0
+        while low < 5:
+            self.guard()
+            self.check(monotonic() - start < 12, "Point 2 STOP: output did not switch off")
+            sent = w.point_stop_sent
+            m = self.measure("Point 2 STOP")
+            self.guard()
+            # CV regulation can be lost as the charger output decays.
+            self.check(m["flags"] in (0, 32) and not m["faults"] and m["on"] and m["remote"]
+                       and m["mode"] == "CV" and abs(m["cv"] - self.second_v) < .005,
+                       "Load changed or faulted during Point 2 STOP")
+            low = low + 1 if sent is not None and abs(m["v"]) <= .1 and abs(m["i"]) < .05 else 0
+            if low >= 5 and w.point_stop_count < 4:
+                low = 4
+            if low < 5:
+                self.stop.wait(.1)
+        self.check(monotonic() - start < 12, "Point 2 STOP: late shutdown confirmation")
+        w.rx.info.update(point_stop_verified=True, point_stop_v=m["v"],
+                         point_stop_s=round(monotonic() - start, 3), point_stop_frames=w.point_stop_count)
+        self.aft("point_stop", "PASS", f"{m['v']:.3f} V · {monotonic()-start:.1f} s")
+        self.aft("unload", "SKIPPED", "Basic tests only · no ramp")
+        for key in ("voltage", "cutoff"):
+            protection_step(self, key)
+        self.aft("off", value="Checking load input")
+        self.guard()
+        self.load.set_input(False)
+        self.check(abs(self._idle_sample("Load OFF after STOP", self.second_v)) <= .1,
+                   "Output returned after Point 2 STOP")
+        self.aft("off", "PASS", "Input OFF")
+        self.aft("timeout", "SKIPPED", "Basic tests only")
+        self.aft("restart", "SKIPPED", "Basic tests only")
+
     def finish_points(self):
         self.guard()
         self.check(self.worker.rx.was_running, "No active charger status received")
         self.on_phase("cutoff", "running")
         w, r = self.worker, self.r
         if w.rx.p.soc_id is None:
+            return
+        if r.basic_stop:
+            self._basic_stop()
+            self.on_phase("cutoff", "done")
             return
         started = monotonic()
         self._reduce_current()
