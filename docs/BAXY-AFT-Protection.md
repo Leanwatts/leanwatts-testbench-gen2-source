@@ -30,6 +30,14 @@ The work-order scan is checked against the order list and range. The AKASA label
 
 Excel includes both scanned labels, the observed CAN serial and the comparison outcome. Unused positions within the selected range are blank. Saved failures are retained. An AKASA-only result has no work-order position and appears after the range.
 
+## Version 1.2.26
+
+In **Recipes → Edit recipe → 7 Unload**, clear **Run unload checkpoint test** and save to skip the three intermediate recipe targets. **Basic tests only** now clears this switch too. Existing recipes retain their checkpoints until changed. Resetting section 7 restores them.
+
+The station still reduces the CAN current request in bounded steps, with two regulated load measurements and fresh CAN feedback before advancing. At 50 A with a 3 A limit and a 5 A final target, this takes 15 reductions. The Excel remarks show the measured ramp duration and skipped checkpoints. A skipped test leaves AFT incomplete.
+
+The voltage and cutoff tests still need an active baseline and a compatible driver. CAN timeout and restart require verified load OFF and an active charger before the pause. Final STOP, terminal voltage and local control checks remain mandatory. Verify voltage and current during a supervised run before batch use.
+
 ## Version 1.2.24
 
 The voltage ramp into Point 2 uses the saved **OCV and transition tolerance** in step 2. For 53 V to 57 V with ±1 V, transient readings must stay within 52–58 V and the regulated reading must be within 56–58 V. The five fresh Point 2 measurements still use their own grading limits in step 6. Station trips and shutdown checks remain active. The AKASA transition keeps its ±0.5 V band.

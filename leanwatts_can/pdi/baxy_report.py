@@ -125,6 +125,10 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
         soc = c.get("soc_echoes") or []
         screen = "—"
         skipped = {key for key, step in (d.get("aft_steps") or {}).items() if step.get("state") == "SKIPPED"}
+        if "unload" in skipped:
+            notes.append("Unload checkpoints SKIPPED")
+        if _fin(c.get("unload_elapsed_s")):
+            notes.append(f"Controlled unload {c['unload_elapsed_s']:.1f} s")
         if "soc" in skipped:
             screen = "SKIPPED"
         elif "lcd" in skipped:

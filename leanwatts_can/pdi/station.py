@@ -576,6 +576,16 @@ class StationCycle(PdiCycle):
         started = monotonic()
         w.target = target
         deadline = started + r.down_s
+        ramp_only = step == "Unload" and not r.run_unload
+        if ramp_only:
+            # Align the first read with transmission, for at most one polling
+            # interval. A late command still requires fresh feedback below.
+            while monotonic() < started + .1:
+                sent = w.sent_target
+                if sent and sent[0] == target:
+                    break
+                self.stop.wait(.01)
+                self.guard()
         dip_s = r.unload_dip_s if step == "Unload" else r.transition_dip_s
         # Only small downward excursions during the initial current change.
         # Never extend the step deadline, reopen the window or widen the pass band.
@@ -591,6 +601,7 @@ class StationCycle(PdiCycle):
             self.guard()
             self.check(monotonic() < deadline, f"{label} timed out after {r.down_s:g} s: {reason}")
             sent = w.sent_target
+            read_start = monotonic()
             m = self.measure(label)
             self.guard()
             self.check(m["flags"] in (0, 32) and not m["faults"],
@@ -657,7 +668,9 @@ class StationCycle(PdiCycle):
             else:
                 good = 0
                 reason = "waiting for fresh CAN feedback"
-            self.stop.wait(.1)
+            # Include instrument I/O in the polling period on the direct ramp.
+            # Keep both regulated confirmations and the normal fault checks.
+            self.stop.wait(max(.05, .1 - (monotonic() - read_start)) if ramp_only else .1)
 
     def _transition55(self):
         if self.r.second_current != self.r.current:
@@ -671,7 +684,8 @@ class StationCycle(PdiCycle):
         history = self.out.station["unload"] = []
         ramp = self.out.station["unload_ramp"] = []
         previous = r.second_current
-        for target in (r.down1, r.down2, r.down3, r.down4):
+        targets = (r.down1, r.down2, r.down3, r.down4) if r.run_unload else (r.down4,)
+        for target in targets:
             if target < r.second_current:
                 # Avoid a single large command (e.g. 40 to 5 A). Verify each
                 # intermediate reduction before requesting the next one.
@@ -691,10 +705,15 @@ class StationCycle(PdiCycle):
         w, r = self.worker, self.r
         if w.rx.p.soc_id is None:
             return
+        started = monotonic()
         self._reduce_current()
+        elapsed = w.rx.info["unload_elapsed_s"] = round(monotonic() - started, 3)
         history = w.rx.info["unload"]
-        self.aft("unload", "PASS" if history else "SKIP",
-                 " → ".join(f"{q['measured']:g}" for q in history) + " A" if history else "No reduction needed")
+        readings = " → ".join(f"{q['measured']:g}" for q in history) + " A" if history else "No reduction needed"
+        state = ("PASS" if history else "SKIP") if r.run_unload else "SKIPPED"
+        note = "" if r.run_unload else "Checkpoints skipped. "
+        self.aft("unload", state, f"{note}{readings} · {elapsed:.1f} s")
+        self.log(f"Controlled unload complete in {elapsed:.1f} s. {note}{readings}")
         for key in ("voltage", "cutoff"):
             protection_step(self, key)
         self.aft("off", value="Checking load input")

@@ -42,6 +42,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.26
+- BAXY recipe step 7 can skip unload checkpoints. Basic tests only clears
+  that switch too. Existing recipes keep their checkpoints until edited.
+  The controlled ramp, load OFF and verified STOP remain mandatory.
+  Excel remarks record the ramp duration and any skipped unload test.
+
 WHAT IS NEW IN 1.2.25
 - BAXY recipe step 1 selects work-order, AKASA, both, or the existing
   shared barcode. Only the work-order serial is checked against Ops.

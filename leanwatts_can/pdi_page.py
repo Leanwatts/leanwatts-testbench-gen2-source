@@ -146,7 +146,7 @@ class RecipeDialog(QDialog):
                 def show_plan():
                     steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
                     QMessageBox.information(self, "AFT qualification plan",
-                                            steps + "\n\nChoose optional tests in steps 3, 5, 8 and 9. Skipped or blocked checks leave AFT incomplete. "
+                                            steps + "\n\nChoose optional tests in steps 3, 5, 7, 8 and 9. Skipped or blocked checks leave AFT incomplete. "
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
@@ -229,6 +229,7 @@ class RecipeDialog(QDialog):
                 box.toggled.connect(refresh_options)
             refresh_options()
             for key, fields in (("run_soc", ("soc1", "soc2", "soc_s")),
+                                ("run_unload", ("down1", "down2", "down3")),
                                 ("run_timeout", ("pause_s", "decay_s")), ("run_restart", ("restart_s",)),
                                 ("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
                                 ("run_clamp", ("clamp_min", "clamp_max")),
