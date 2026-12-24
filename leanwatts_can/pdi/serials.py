@@ -38,6 +38,9 @@ def identity(row):
 def position(row, worklist=None):
     from ..serial_numbers import split_serial_parts
 
+    mode = (row.get("recipe") or {}).get("scan_mode")
+    if mode == "akasa":
+        return None
     oem = normalise(row.get("oem"))
     parts = split_serial_parts(oem)
     if parts:
@@ -49,7 +52,7 @@ def position(row, worklist=None):
                 if type(seq) is int:
                     return seq
                 break
-    parsed = parse(oem) or parse(row.get("serial"))
+    parsed = parse(oem) or (None if mode in ("both", "work_order") else parse(row.get("serial")))
     return parsed.n if parsed else None
 
 

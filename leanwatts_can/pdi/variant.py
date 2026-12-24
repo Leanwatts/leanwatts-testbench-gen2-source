@@ -15,11 +15,13 @@ from .recipe import Recipe
 from .service import Callbacks, PdiService
 
 EXPECTED_FIRMWARE = 0x42  # Confirmed BAXY 16S firmware byte.
+SCAN_MODES = {"shared": "Single shared barcode (legacy)", "both": "Work-order + AKASA serials",
+              "work_order": "Work-order serial only", "akasa": "AKASA serial only"}
 
 # Keep the editor, summary, snapshots and validation in execution order.
 STEPS = (
     ("1  CAN + EIC", "Check the adapter, Maynuo and EIC. START at up to 5 A with the load OFF. "
-     "Verify all three CAN IDs, firmware and the scanned OEM serial.", (
+     "Work-order serial checks Ops. AKASA serial checks CAN. Shared uses one label for both.", (
         ("index", "CAN adapter index", 0, 0, 31, 1),
         ("identity_s", "CAN identification timeout (s)", 12, 5, 12, 1),
         ("firmware", "Expected firmware", EXPECTED_FIRMWARE, 0, 255, 1),
@@ -72,7 +74,9 @@ STEPS = (
         ("point2_s", "Point 2 timeout (s)", 120, 10, 120, 1),
         ("transition_dip_s", "Current reduction dip window (s)", 1.5, 0, 2, 0.1),
     )),
-    ("7  Unload", "Verify each lower CAN current at constant voltage. Brief dips must recover within the step timeout. Zero seconds stops on the first dip.", (
+    ("7  Unload", "Basic tests only sends CAN STOP at Point 2 and verifies shutdown before load OFF. Otherwise the monitored ramp runs, with optional checkpoint targets.", (
+        ("basic_stop", "Basic tests only · STOP at Point 2 without unload", False, 0, 1, 1),
+        ("run_unload", "Run unload checkpoint test", True, 0, 1, 1),
         ("down1", "First reduction (A)", 40, 8, 50, 1),
         ("down2", "Second reduction (A)", 25, 7, 45, 1),
         ("down3", "Third reduction (A)", 10, 6, 40, 1),
@@ -105,6 +109,7 @@ FIELDS = tuple(field for _, _, group in STEPS for field in group)
 
 @dataclass(frozen=True)
 class CanRecipe(Recipe):
+    scan_mode: str = "shared"
     cv1: float = 52
     cv2: float = 54
     voltage_tolerance: float = 1
@@ -152,6 +157,8 @@ class CanRecipe(Recipe):
     max_voltage: float = 58.6
     cutoff_low: float = 58.3
     cutoff_high: float = 58.6
+    run_unload: bool = True
+    basic_stop: bool = False
     down1: int = 40
     down2: int = 25
     down3: int = 10
@@ -178,7 +185,8 @@ class CanRecipe(Recipe):
         return tuple(getattr(self, f"{unit}{n}_{edge}") for unit in ("v", "a") for edge in ("min", "max"))
 
     def to_dict(self):
-        return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, **{k: getattr(self, k) for k, *_ in FIELDS}}
+        return {"recipe": "BAXY-CE-4855-R5", "adapter": self.adapter, "scan_mode": self.scan_mode,
+                **{k: getattr(self, k) for k, *_ in FIELDS}}
 
     @classmethod
     def parse(cls, data):
@@ -194,7 +202,10 @@ class CanRecipe(Recipe):
         # Older recipes had one shutdown threshold for both short and cutoff.
         if "short_zero_a" not in data and "zero_a" in data:
             data = dict(data, short_zero_a=data["zero_a"])
-        values = {"adapter": adapter}
+        mode = data.get("scan_mode", "shared")
+        if not isinstance(mode, str) or mode not in SCAN_MODES:
+            raise ValueError("Choose a serial scan mode.")
+        values = {"adapter": adapter, "scan_mode": mode}
         for k, label, default, lo, hi, step in FIELDS:
             x = data.get(k, default)
             if type(default) is bool:
@@ -216,6 +227,8 @@ class CanRecipe(Recipe):
                     key = f"{unit}{n}_{edge}"
                     if key not in data:
                         values[key] = round(bound, 6)
+        if values["basic_stop"] and any(v for k, v in values.items() if k.startswith("run_")):
+            raise ValueError("STOP at Point 2 requires Basic tests only. Clear it to run optional checks.")
         if not values["run_soc"]:
             values["run_lcd"] = False
         if not values["run_timeout"]:
@@ -225,7 +238,7 @@ class CanRecipe(Recipe):
             raise ValueError("Set increasing CV points below START voltage and keep START below the voltage trip.")
         if not max(1, r.minimum) <= r.second_current <= r.current <= r.maximum <= 56:
             raise ValueError("Set the approved minimum and maximum around the requested current.")
-        if not r.down1 > r.down2 > r.down3 > r.down4:
+        if r.run_unload and not r.down1 > r.down2 > r.down3 > r.down4:
             raise ValueError("Set strictly decreasing unload currents.")
         if r.cv2 > 55.5 and r.second_current > 50:
             raise ValueError("Limit the second setpoint to 50 A above 55.5 V.")
@@ -344,13 +357,15 @@ class CanInspection(PdiService):
         if not info.get("verified"):
             reasons.append("CAN identity unverified")
         if outcome.status == "complete":
+            if recipe.basic_stop and not info.get("point_stop_verified"):
+                reasons.append("Point 2 STOP unverified")
             if ((recipe.run_soc and info.get("soc_echoes") != [recipe.soc1, recipe.soc2])
                     or (recipe.run_lcd and not info.get("lcd_confirmed"))):
                 reasons.append("Check the SOC echo and LCD")
             if ((recipe.run_timeout and not info.get("timeout_verified"))
                     or (recipe.run_restart and not info.get("restart_verified"))):
                 reasons.append("CAN timeout or restart unverified")
-            for key in ("soc", "lcd", "timeout", "restart"):
+            for key in ("soc", "lcd", "timeout", "restart", "unload"):
                 if not getattr(recipe, "run_" + key) and det["aft_steps"].get(key, {}).get("state") != "SKIPPED":
                     reasons.append(f"Missing skip record for {key}")
             for point in (1, 2):
@@ -432,7 +447,8 @@ class CanInspection(PdiService):
         header.extend(COLUMNS)
         header.extend(["Short CAN timeout s", "Short shutdown threshold A", "Short CAN peak A"])
         header.extend(["Point 2 dip window s", "Unload dip window s", "Current reduction voltage dips"])
-        header.extend(["Maximum unload step A", "Load OFF wait s", "Skipped checks", "Intermediate unload A"])
+        header.extend(["Maximum unload step A", "Load OFF wait s", "Skipped checks", "Intermediate unload A",
+                       "Work-order serial", "AKASA serial", "CAN serial comparison"])
         report = [header]
         for a in exports.latest_per_serial(rows):
             d, m, r = a["details"] or {}, a["measurements"] or {}, a["recipe"]
@@ -457,7 +473,8 @@ class CanInspection(PdiService):
             short = (d.get("protection") or {}).get("short") or {}
             report.append(row + [m.get("peak_a"), m.get("max_power_w"), d.get("off_verified"), d.get("local_verified"),
                                  " | ".join(a["reasons"] or []), " | ".join(a["warnings"] or []), a["id"],
-                                 " / ".join(str(r[k]) for k in ("down1","down2","down3","down4")
+                                 "" if r.get("basic_stop") else " / ".join(str(r[k]) for k in (("down1","down2","down3","down4")
+                                                               if r.get("run_unload", True) else ("down4",))
                                             if k in r and r[k] < (r.get("current2") or r.get("current", 0))),
                                  " / ".join(str(x["measured"]) for x in can.get("unload", [])),
                                  " | ".join(can.get("eic_notes", [])), d.get("analyzer_pf53"), d.get("analyzer_pf55"),
@@ -475,5 +492,7 @@ class CanInspection(PdiService):
                                         for x in can.get("voltage_dips", [])),
                              r.get("unload_step_a"), r.get("off_wait_s"),
                              ", ".join(k for k, v in d.get("aft_steps", {}).items() if v.get("state") == "SKIPPED"),
-                             " / ".join(str(x["measured"]) for x in can.get("unload_ramp", []))])
+                             " / ".join(str(x["measured"]) for x in can.get("unload_ramp", [])),
+                             a.get("oem"), a.get("serial") or (a.get("oem") if r.get("scan_mode")=="shared" else ""),
+                             can.get("serial_check")])
         Path(dest).write_text(exports._csv(report), encoding="utf-8", newline="")

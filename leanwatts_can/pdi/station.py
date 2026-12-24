@@ -68,6 +68,7 @@ class Profile:
 class Receiver:
     def __init__(self, profile, recipe, serial):
         self.p, self.r, self.serial = profile, recipe, serial
+        self.device_serial = None
         self.info = dict(verified=False, stopped=False)
         self.info["adapter"] = recipe.adapter
         self.limit = min(5, recipe.current)
@@ -162,8 +163,16 @@ class Receiver:
                 if not raw or not raw.isascii() or not raw.decode().isprintable():
                     raise CycleAbort("Serial blank or invalid. Programming disabled.")
                 self.info["serial"] = raw.decode()
-                if self.info["serial"] != self.serial:
-                    raise CycleAbort("OEM serial mismatch")
+                if getattr(self.r, "scan_mode", "shared") == "work_order":
+                    self.info["serial_check"] = "SKIPPED"
+                elif self.info["serial"] != self.serial:
+                    self.info["serial_check"] = "MISMATCH"
+                    raise CycleAbort("AKASA serial mismatch" if getattr(self.r, "scan_mode", "shared") != "shared" else "OEM serial mismatch")
+                else:
+                    self.info["serial_check"] = "MATCH"
+                if self.device_serial is not None and self.device_serial != self.info["serial"]:
+                    raise CycleAbort("Charger serial changed during test")
+                self.device_serial = self.info["serial"]
                 self.matches += 1
             self.seen[kind] = now
         if stopping or paused:
@@ -196,6 +205,9 @@ class Session(Thread):
         self.target = rx.r.current
         self.sent_target = None
         self.unloaded, self.paused = Event(), Event()
+        self.point_stop = Event()
+        self.point_stop_sent = None
+        self.point_stop_count = 0
         self.restart, self.restarted = Event(), Event()
         self.last_tx = self.last_rx = 0
         self.error = ""
@@ -245,11 +257,26 @@ class Session(Thread):
             restarting = False
             while not self.done.is_set() and not self.cancel.is_set():
                 if self.attempted:
-                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set())
+                    rx.feed(bus.receive(), monotonic(), paused=self.paused.is_set(),
+                            stopping=self.point_stop_sent is not None)
                     self.last_rx = max(rx.seen.values(), default=0)
                 now = monotonic()
                 if now - self.beat > 4:
                     raise CycleAbort("Station watchdog timeout")
+                if self.point_stop.is_set():
+                    # Latched until shutdown. Keep the last current field and
+                    # assert STOP. Never send another START in this attempt.
+                    if now - due > .5:
+                        raise CycleAbort("Point 2 STOP watchdog timeout")
+                    if self.point_stop_sent is None or now >= due:
+                        bus.station_request(p.code, r.request_v, amps, True)
+                        self.last_tx = monotonic()
+                        if self.point_stop_sent is None:
+                            self.point_stop_sent = self.last_tx
+                        self.point_stop_count += 1
+                        due = now + p.period
+                    self.done.wait(.025)
+                    continue
                 if self.paused.is_set():
                     if not self.restart.is_set():
                         self.done.wait(.025)
@@ -263,7 +290,7 @@ class Session(Thread):
                 if now - due > .5:
                     raise CycleAbort("Station watchdog timeout")
                 if not rx.info["verified"] and now-begin > r.identity_s:
-                    raise CycleAbort("Waiting for IDs, firmware and exact OEM serial timed out")
+                    raise CycleAbort("Waiting for CAN IDs, firmware and stable charger identity timed out")
                 if now >= due:
                     if self.done.is_set() or self.cancel.is_set():
                         break
@@ -449,8 +476,13 @@ class StationCycle(PdiCycle):
                        and abs(sample.cv_set - self.first_v)<.005, "Load changed during identification")
             self.stop.wait(.05)
         self.guard()
-        self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, OEM {w.rx.serial}")
-        self.aft("can", "PASS", "3 IDs / serial matched")
+        self.log(f"CAN verified. Firmware {firmware_label(w.rx.info['firmware'])}, CAN serial {w.rx.info['serial']}")
+        if self.r.scan_mode == "work_order":
+            self.aft("can", "PASS", "3 IDs / AKASA match skipped")
+            self.aft("serial", "SKIPPED", "AKASA comparison disabled")
+        else:
+            self.aft("can", "PASS", "3 IDs / serial matched")
+            self.aft("serial", "PASS", "Matched CAN")
         self.aft("fw", "PASS", firmware_hex(w.rx.info["firmware"]))
         self.aft("ocv", value="Stabilizing")
         super().collect_ocv()
@@ -495,12 +527,16 @@ class StationCycle(PdiCycle):
                 r = self.r
                 short_notice = ""
                 skipped = [name for key, name in TEST_NAMES.items() if not getattr(r, "run_" + key)]
+                if r.scan_mode == "work_order":
+                    skipped.append("AKASA barcode match")
                 if skipped:
                     short_notice = "Skipping " + ", ".join(skipped) + ". AFT will be incomplete. "
                 if r.run_lcd:
                     short_notice += f"Watch for {r.soc1}% then {r.soc2}% SOC. "
                 if r.run_timeout:
                     short_notice += "The load stays OFF during the CAN timeout check. "
+                if r.basic_stop:
+                    short_notice += "CAN STOP at Point 2 with the load connected. No ramp or restart. "
                 if r.run_short and (r.cv1, r.current, r.cv2, r.second_current, r.request_v) == (53, 55, 57, 50, 58.4):
                     short_notice += (f"Automatic Short after point 1 for up to {r.short_s:g} s. "
                                     f"Short CAN timeout {r.short_can_s:g} s, shutdown at ≤ {r.short_zero_a:g} A. "
@@ -560,6 +596,16 @@ class StationCycle(PdiCycle):
         started = monotonic()
         w.target = target
         deadline = started + r.down_s
+        ramp_only = step == "Unload" and not r.run_unload
+        if ramp_only:
+            # Align the first read with transmission, for at most one polling
+            # interval. A late command still requires fresh feedback below.
+            while monotonic() < started + .1:
+                sent = w.sent_target
+                if sent and sent[0] == target:
+                    break
+                self.stop.wait(.01)
+                self.guard()
         dip_s = r.unload_dip_s if step == "Unload" else r.transition_dip_s
         # Only small downward excursions during the initial current change.
         # Never extend the step deadline, reopen the window or widen the pass band.
@@ -575,6 +621,7 @@ class StationCycle(PdiCycle):
             self.guard()
             self.check(monotonic() < deadline, f"{label} timed out after {r.down_s:g} s: {reason}")
             sent = w.sent_target
+            read_start = monotonic()
             m = self.measure(label)
             self.guard()
             self.check(m["flags"] in (0, 32) and not m["faults"],
@@ -641,7 +688,9 @@ class StationCycle(PdiCycle):
             else:
                 good = 0
                 reason = "waiting for fresh CAN feedback"
-            self.stop.wait(.1)
+            # Include instrument I/O in the polling period on the direct ramp.
+            # Keep both regulated confirmations and the normal fault checks.
+            self.stop.wait(max(.05, .1 - (monotonic() - read_start)) if ramp_only else .1)
 
     def _transition55(self):
         if self.r.second_current != self.r.current:
@@ -655,7 +704,8 @@ class StationCycle(PdiCycle):
         history = self.out.station["unload"] = []
         ramp = self.out.station["unload_ramp"] = []
         previous = r.second_current
-        for target in (r.down1, r.down2, r.down3, r.down4):
+        targets = (r.down1, r.down2, r.down3, r.down4) if r.run_unload else (r.down4,)
+        for target in targets:
             if target < r.second_current:
                 # Avoid a single large command (e.g. 40 to 5 A). Verify each
                 # intermediate reduction before requesting the next one.
@@ -668,6 +718,47 @@ class StationCycle(PdiCycle):
                 previous = target
         self.guard()
 
+    def _basic_stop(self):
+        w = self.worker
+        self.guard()
+        self.check(w.rx.info["verified"] and w.sent_target and w.sent_target[0] == self.r.second_current,
+                   "Point 2 current request unverified")
+        self.aft("point_stop", value="Sending STOP with load connected")
+        self.log("Basic tests: CAN STOP at Point 2. Checking output before load OFF.")
+        start = monotonic()
+        w.point_stop.set()
+        low = 0
+        while low < 5:
+            self.guard()
+            self.check(monotonic() - start < 12, "Point 2 STOP: output did not switch off")
+            sent = w.point_stop_sent
+            m = self.measure("Point 2 STOP")
+            self.guard()
+            # CV regulation can be lost as the charger output decays.
+            self.check(m["flags"] in (0, 32) and not m["faults"] and m["on"] and m["remote"]
+                       and m["mode"] == "CV" and abs(m["cv"] - self.second_v) < .005,
+                       "Load changed or faulted during Point 2 STOP")
+            low = low + 1 if sent is not None and abs(m["v"]) <= .1 and abs(m["i"]) < .05 else 0
+            if low >= 5 and w.point_stop_count < 4:
+                low = 4
+            if low < 5:
+                self.stop.wait(.1)
+        self.check(monotonic() - start < 12, "Point 2 STOP: late shutdown confirmation")
+        w.rx.info.update(point_stop_verified=True, point_stop_v=m["v"],
+                         point_stop_s=round(monotonic() - start, 3), point_stop_frames=w.point_stop_count)
+        self.aft("point_stop", "PASS", f"{m['v']:.3f} V · {monotonic()-start:.1f} s")
+        self.aft("unload", "SKIPPED", "Basic tests only · no ramp")
+        for key in ("voltage", "cutoff"):
+            protection_step(self, key)
+        self.aft("off", value="Checking load input")
+        self.guard()
+        self.load.set_input(False)
+        self.check(abs(self._idle_sample("Load OFF after STOP", self.second_v)) <= .1,
+                   "Output returned after Point 2 STOP")
+        self.aft("off", "PASS", "Input OFF")
+        self.aft("timeout", "SKIPPED", "Basic tests only")
+        self.aft("restart", "SKIPPED", "Basic tests only")
+
     def finish_points(self):
         self.guard()
         self.check(self.worker.rx.was_running, "No active charger status received")
@@ -675,10 +766,19 @@ class StationCycle(PdiCycle):
         w, r = self.worker, self.r
         if w.rx.p.soc_id is None:
             return
+        if r.basic_stop:
+            self._basic_stop()
+            self.on_phase("cutoff", "done")
+            return
+        started = monotonic()
         self._reduce_current()
+        elapsed = w.rx.info["unload_elapsed_s"] = round(monotonic() - started, 3)
         history = w.rx.info["unload"]
-        self.aft("unload", "PASS" if history else "SKIP",
-                 " → ".join(f"{q['measured']:g}" for q in history) + " A" if history else "No reduction needed")
+        readings = " → ".join(f"{q['measured']:g}" for q in history) + " A" if history else "No reduction needed"
+        state = ("PASS" if history else "SKIP") if r.run_unload else "SKIPPED"
+        note = "" if r.run_unload else "Checkpoints skipped. "
+        self.aft("unload", state, f"{note}{readings} · {elapsed:.1f} s")
+        self.log(f"Controlled unload complete in {elapsed:.1f} s. {note}{readings}")
         for key in ("voltage", "cutoff"):
             protection_step(self, key)
         self.aft("off", value="Checking load input")

@@ -10,7 +10,7 @@ from .summary import paired_estimate, point_estimate
 PROTECTIONS = ("short", "clamp", "voltage", "cutoff")
 TEST_NAMES = {"short": "short circuit", "clamp": "current limiting",
               "voltage": "voltage limiting", "cutoff": "voltage cutoff",
-              "soc": "SOC echo", "lcd": "LCD confirmation",
+              "soc": "SOC echo", "lcd": "LCD confirmation", "unload": "unload checkpoints",
               "timeout": "CAN timeout", "restart": "CAN restart"}
 BLOCKED = {"short": "Timed short unavailable", "clamp": "Bridge limit 55 A",
            "voltage": "Bridge limit 58.4 V", "cutoff": "60 V request unavailable"}
@@ -18,6 +18,11 @@ BLOCKED = {"short": "Timed short unavailable", "clamp": "Bridge limit 55 A",
 
 def plan(r):
     downs = " → ".join(f"{x:g}" for x in (r.down1, r.down2, r.down3, r.down4) if x < r.second_current)
+    reduction = downs + " A" if downs else "No reduction"
+    if not r.run_unload and r.down4 < r.second_current:
+        reduction = f"Controlled ramp to {r.down4:g} A"
+    if r.basic_stop:
+        reduction = "No ramp"
     return [
         ("can", "CAN start & identity", "3 IDs + barcode"),
         ("fw", "Firmware", "6.6" if r.firmware == 66 else f"0x{r.firmware:02X}"),
@@ -27,7 +32,8 @@ def plan(r):
         ("short", "Short & recovery", f"≤ {r.short_s:g} s / ≤ {r.recovery_s:g} s"),
         ("clamp", "Current limit", "60 A → 55 A, ON"),
         ("point2", "Operating point 2", f"{r.cv2:g} V, {r.second_current:g} A"),
-        ("unload", "Unload", downs + " A" if downs else "No reduction"),
+        *([("point_stop", "Point 2 STOP", "≤ 0.10 V, < 0.05 A")] if r.basic_stop else []),
+        ("unload", "Unload", reduction),
         ("voltage", "Voltage limit", f"60 V → OFF, ≤ {r.max_voltage:g} V"),
         ("cutoff", "Voltage cutoff", f"{r.cutoff_low:g}–{r.cutoff_high:g} V"),
         ("off", "Load OFF", "Input OFF"),

@@ -50,7 +50,8 @@ class PdiGuiTests(unittest.TestCase):
         w.gen1_card.click()
         self.assertEqual(w.pdi_page.variant, "baxy")
         self.assertEqual(w.pdi_controller.service.list_sessions(), [])
-        self.assertTrue(w.pdi_page.akasa_serial.isHidden())
+        self.assertFalse(w.pdi_page.akasa_serial.isHidden())
+        self.assertFalse(w.pdi_page.akasa_serial.isEnabled())
         w.pdi_recipes.refresh()
         self.assertIn("4855", w.pdi_recipes.heading.text())
         w.pdi_controller.open_session(mode="individual", operator=OP)
@@ -83,19 +84,29 @@ class PdiGuiTests(unittest.TestCase):
         self.assertIn("6.6 (0x42)", editor.spins["firmware"].text())
         self.assertEqual(editor.values()["firmware"], 66)
         self.assertEqual(set(editor.checks), {"run_short", "run_clamp", "run_voltage", "run_cutoff",
-                                              "run_soc", "run_lcd", "run_timeout", "run_restart"})
+                                              "run_soc", "run_lcd", "run_timeout", "run_restart", "run_unload"})
         editor.basic_button.click()
         self.assertFalse(any(box.isChecked() for box in editor.checks.values()))
         self.assertFalse(editor.checks["run_restart"].isEnabled())
         self.assertFalse(editor.checks["run_lcd"].isEnabled())
-        self.assertIn("8 skipped", editor.optional_status.text())
+        self.assertIn("9 skipped", editor.optional_status.text())
+        self.assertTrue(editor.values()["basic_stop"])
+        self.assertFalse(editor.values()["run_timeout"])
+        self.assertFalse(editor.checks["run_timeout"].isEnabled())
+        for field in ("down1", "down2", "down3"):
+            self.assertFalse(editor.spins[field].isEnabled())
+        for field in ("down4", "unload_step_a", "down_s", "unload_dip_s"):
+            self.assertFalse(editor.spins[field].isEnabled())
         editor.spins["unload_step_a"].setValue(2)
         editor.spins["point1_s"].setValue(85)
         editor.tabs.setCurrentIndex(6)
         editor.section_reset.click()
+        self.assertFalse(editor.values()["basic_stop"])
+        self.assertTrue(editor.spins["unload_step_a"].isEnabled())
         self.assertEqual(editor.values()["unload_step_a"], 3)
         self.assertEqual(editor.values()["point1_s"], 85)
-        self.assertFalse(any(box.isChecked() for box in editor.checks.values()))
+        self.assertEqual([k for k, box in editor.checks.items() if box.isChecked()], ["run_unload"])
+        self.assertTrue(editor.spins["down2"].isEnabled())
         editor.tabs.setCurrentIndex(8)
         editor.section_reset.click()
         self.assertTrue(editor.values()["run_timeout"] and editor.values()["run_restart"])
@@ -132,6 +143,28 @@ class PdiGuiTests(unittest.TestCase):
                 self.assertEqual(values["minimum"], 9)
             else:
                 self.assertNotIn("minimum", values)
+
+    def test_scan_selection_controls_adjacent_fields_and_clears_old_labels(self):
+        from leanwatts_can.pdi_page import RecipeDialog
+        w = self.window
+        w.pdi_variant.setCurrentIndex(1)
+        w.gen1_card.click()
+        p = w.pdi_page
+        for mode, wo, ak in (("both", True, True), ("akasa", False, True),
+                             ("work_order", True, False), ("shared", True, False)):
+            editor = RecipeDialog(w.pdi_controller.service)
+            self.addCleanup(editor.deleteLater)
+            editor.scan_mode.setCurrentIndex(editor.scan_mode.findData(mode))
+            editor._save()
+            p._load_recipe()
+            self.assertFalse(p.oem_serial.isHidden() or p.akasa_serial.isHidden())
+            self.assertFalse(p.oem_serial.text() or p.akasa_serial.text())
+            p._on_active(True)
+            self.assertFalse(p.oem_serial.isEnabled() or p.akasa_serial.isEnabled())
+            p._on_active(False)
+            self.assertEqual((p.oem_serial.isEnabled(), p.akasa_serial.isEnabled()), (wo, ak))
+            p.oem_serial.setText("OLD")
+            p.akasa_serial.setText("OLD")
 
     def test_live_aft_serial_timestamp_and_readings(self):
         from PySide6.QtCore import Qt

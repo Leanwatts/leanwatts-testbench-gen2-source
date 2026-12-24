@@ -131,6 +131,12 @@ class RecipeDialog(QDialog):
             self.adapter.addItem("Waveshare USB-CAN-B · CAN1", "waveshare")
             self.adapter.setCurrentIndex(self.adapter.findData(current.get("adapter", "zlg")))
             self.forms["index"].addRow("CAN adapter", self.adapter)
+            from .pdi.variant import SCAN_MODES
+            self.scan_mode = QComboBox()
+            for code, label in SCAN_MODES.items():
+                self.scan_mode.addItem(label, code)
+            self.scan_mode.setCurrentIndex(self.scan_mode.findData(current.get("scan_mode", "shared")))
+            self.forms["index"].addRow("Serial scans", self.scan_mode)
             self.import_button = QPushButton()
             self.import_button.clicked.connect(self._install_station)
             self.forms["index"].addRow(self.import_button)
@@ -140,7 +146,7 @@ class RecipeDialog(QDialog):
                 def show_plan():
                     steps = "\n".join(f"{i}. {name}" for i, name in enumerate(service.qualification_order, 1))
                     QMessageBox.information(self, "AFT qualification plan",
-                                            steps + "\n\nChoose optional tests in steps 3, 5, 8 and 9. Skipped or blocked checks leave AFT incomplete. "
+                                            steps + "\n\nChoose optional tests in steps 3, 5, 7, 8 and 9. Skipped or blocked checks leave AFT incomplete. "
                                             "The live station retains its approved command and trip limits.")
                 plan.clicked.connect(show_plan)
                 def review_trace():
@@ -196,12 +202,11 @@ class RecipeDialog(QDialog):
             self.spins[key] = spin
             self.forms.get(key, form).addRow(f"{label}  ({low} to {high})", spin)
         if self.sections:
+            self.basic_stop = self.checks.pop("basic_stop")
+            self.basic_stop.setToolTip("Send CAN STOP with the load connected after Point 2. Verify low output, then switch the load off. No restart.")
             self.basic_button = QPushButton("Basic tests only")
-            self.basic_button.setToolTip("Keep identity, OCV, both operating points, controlled unload and verified shutdown. Save to apply.")
-            def basic_only():
-                for box in self.checks.values():
-                    box.setChecked(False)
-            self.basic_button.clicked.connect(basic_only)
+            self.basic_button.setToolTip("Keep identity, OCV, both operating points and verified STOP. No unload ramp or restart. Save to apply.")
+            self.basic_button.clicked.connect(lambda: self.basic_stop.setChecked(True))
             options = QHBoxLayout()
             options.addWidget(self.basic_button)
             self.section_reset = QPushButton("Reset this section")
@@ -212,6 +217,13 @@ class RecipeDialog(QDialog):
             options.addWidget(self.optional_status, 1)
             body.addLayout(options)
             def refresh_options():
+                direct = self.basic_stop.isChecked()
+                for box in self.checks.values():
+                    box.setEnabled(not direct)
+                    if direct:
+                        box.setChecked(False)
+                for name in ("down4", "unload_step_a", "down_s", "unload_dip_s", "off_wait_s"):
+                    self.spins[name].setEnabled(not direct)
                 for parent_key, child in (("run_soc", "run_lcd"), ("run_timeout", "run_restart")):
                     enabled = self.checks[parent_key].isChecked()
                     self.checks[child].setEnabled(enabled)
@@ -219,10 +231,14 @@ class RecipeDialog(QDialog):
                         self.checks[child].setChecked(False)
                 count = sum(not box.isChecked() for box in self.checks.values())
                 self.optional_status.setText(f"{count} skipped • AFT incomplete • Save to apply" if count else "All optional checks enabled")
+                if direct:
+                    self.optional_status.setText(f"STOP at Point 2 • {count} skipped • AFT incomplete • Save to apply")
+            self.basic_stop.toggled.connect(refresh_options)
             for box in self.checks.values():
                 box.toggled.connect(refresh_options)
             refresh_options()
             for key, fields in (("run_soc", ("soc1", "soc2", "soc_s")),
+                                ("run_unload", ("down1", "down2", "down3")),
                                 ("run_timeout", ("pause_s", "decay_s")), ("run_restart", ("restart_s",)),
                                 ("run_short", ("short_s", "recovery_s", "short_zero_a", "short_can_s")),
                                 ("run_clamp", ("clamp_min", "clamp_max")),
@@ -295,6 +311,8 @@ class RecipeDialog(QDialog):
                   for key, spin in self.spins.items()}
         if self.sections:
             values["adapter"] = self.adapter.currentData()
+            values["scan_mode"] = self.scan_mode.currentData()
+            values["basic_stop"] = self.basic_stop.isChecked()
             values.update({k: box.isChecked() for k, box in self.checks.items()})
         return values
 
@@ -307,10 +325,15 @@ class RecipeDialog(QDialog):
         self._restore_fields(None)
 
     def _restore_fields(self, keys):
+        if self.sections and (keys is None or "basic_stop" in keys):
+            self.basic_stop.setChecked(False)
         if self.sections and (keys is None or "index" in keys):
             self.adapter.setCurrentIndex(self.adapter.findData("waveshare"))
+            self.scan_mode.setCurrentIndex(self.scan_mode.findData("shared"))
         for key, _label, default, *_ in self.fields:
             if keys is not None and key not in keys:
+                continue
+            if key == "basic_stop":
                 continue
             if key in self.checks:
                 self.checks[key].setChecked(default)
@@ -395,6 +418,8 @@ class PdiRecipesPage(QWidget):
         if self.page.variant == "baxy":
             name = "Waveshare USB-CAN-B" if values["adapter"] == "waveshare" else "ZLG USBCAN-I"
             self._step_notes = [f"{name}   /   {note}" for note in service.instructions]
+            from .pdi.variant import SCAN_MODES
+            self._step_notes[0] = SCAN_MODES[values["scan_mode"]] + "  /  " + self._step_notes[0]
             self._filter_fields(self.categories.currentIndex())
         for row, (key, label, default, low, high, _) in enumerate(fields):
             saved = values.get(key, default)
@@ -1096,8 +1121,12 @@ class PdiPage(QWidget):
         self.resume_combo.clear()
         self.log.clear()
         self.inspection_heading.setText(self.variant_title)
-        self.akasa_label.setVisible(not can)
-        self.akasa_serial.setVisible(not can)
+        self.akasa_label.setVisible(True)
+        self.akasa_serial.setVisible(True)
+        self.akasa_label.setText("AKASA serial (optional)")
+        self.akasa_serial.setPlaceholderText("Optional customer label")
+        self.akasa_serial.setEnabled(True)
+        self.oem_serial.setEnabled(True)
         self.oem_label.setText("Final barcode serial number (required)" if can else "OEM serial (required)")
         self.oem_serial.setPlaceholderText("Scan final barcode" if can else "WO-S00479-1-001")
         self.akasa_action.setVisible(not can)
@@ -1139,7 +1168,7 @@ class PdiPage(QWidget):
         self._refresh_recipe_panel()
         self._apply_start_state()
         if self.variant == "baxy":
-            self.mode_note.setText("Final barcode required. The work order number and barcode are shown in the AFT report.")
+            self.mode_note.setText("Select serial scans in recipe step 1. Only work-order serials count toward the order.")
             return
         self.mode_note.setText("Results are sent to the dashboard against the work order. The OEM serial is required for each unit."
                                if wo else "A separate history with no work order. Results stay on this station and are not sent to the dashboard.")
@@ -1160,13 +1189,13 @@ class PdiPage(QWidget):
         wo = session.mode == "wo"
         self.serial_tabs.setTabVisible(1, wo)
         self.serial_tabs.setCurrentIndex(0)
-        self.scan_status.setText("Scan OEM for CAN verification." if self.variant == "baxy" else "Scan OEM to start. If using an AKASA label, scan it first.")
+        self.scan_status.setText("Scan the enabled labels." if self.variant == "baxy" else "Scan OEM to start. If using an AKASA label, scan it first.")
         self.session_title.setText(self._title(session))
         self._show_scan_recipe(session)
         self._reset_result()
         self._reset_phases()
         self.refresh_session()
-        self.oem_serial.setFocus()
+        (self.oem_serial if self.oem_serial.isEnabled() else self.akasa_serial).setFocus()
 
     @staticmethod
     def _title(session):
@@ -1263,6 +1292,20 @@ class PdiPage(QWidget):
             return f"Cutoff window {limits['low']:g} to {limits['high']:g} V"
         return "Cutoff"
 
+    def _serial_fields(self, mode, active=False):
+        wo, ak = mode != "akasa", mode in ("both", "akasa")
+        if getattr(self, "_scan_mode", None) != mode:
+            self.oem_serial.clear()
+            self.akasa_serial.clear()
+        self._scan_mode = mode
+        self.oem_serial.setEnabled(wo and not active)
+        self.akasa_serial.setEnabled(ak and not active)
+        self.oem_label.setText("Shared serial (required)" if mode=="shared" else
+                               "Work-order serial" + (" (required)" if wo else " (off)"))
+        self.akasa_label.setText("AKASA serial" + (" (required)" if ak else " (shared)" if mode=="shared" else " (off)"))
+        self.oem_serial.setPlaceholderText("Scan shared barcode" if mode=="shared" else "Scan work-order serial" if wo else "Disabled")
+        self.akasa_serial.setPlaceholderText("Scan AKASA serial" if ak else "Uses shared barcode" if mode=="shared" else "Disabled")
+
     def _load_recipe(self):
         """Reference lines for the trace. Reads the saved recipe only; no instrument is touched."""
         recipe = None
@@ -1274,6 +1317,7 @@ class PdiPage(QWidget):
         self._recipe_limits = {"low": getattr(recipe, "low", None), "high": getattr(recipe, "high", None),
                                "peak_min": getattr(recipe, "peak_min", None)}
         if self.variant == "baxy" and recipe is not None:
+            self._serial_fields(recipe.scan_mode, self.controller.busy)
             self.aft_live.reset(recipe)
             self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
             self.can_note.setText(f"Maynuo + EIC + CAN   /   {recipe.request_v:g} V OCV   /   "
@@ -1908,7 +1952,7 @@ class PdiPage(QWidget):
         self.retry_button.setVisible(bool(status["dead"] or status["failed"]))
 
     def _akasa_entered(self):
-        if not self.oem_serial.text().strip():
+        if self.oem_serial.isEnabled() and not self.oem_serial.text().strip():
             self.oem_serial.setFocus()
         else:
             self._start_attempt()
@@ -1919,7 +1963,19 @@ class PdiPage(QWidget):
         session = self.controller.session
         akasa = self.akasa_serial.text().strip().upper()
         oem = self.oem_serial.text().strip().upper() or None
-        if not oem:
+        if self.variant == "baxy":
+            mode = self.controller.service.recipe().scan_mode
+            if mode != getattr(self, "_scan_mode", None):
+                self._serial_fields(mode)
+                self.scan_status.setText("Scan settings changed. Scan the enabled labels again.")
+                return
+            if mode == "akasa":
+                oem = None
+            if mode in ("both", "akasa") and not akasa and (oem or mode == "akasa"):
+                self.scan_status.setText("Scan the AKASA serial for CAN verification.")
+                self.akasa_serial.setFocus()
+                return
+        if not oem and not (self.variant == "baxy" and mode == "akasa"):
             self.scan_status.setText("Scan the OEM serial first.")
             self.oem_serial.setFocus()
             return
@@ -1982,7 +2038,8 @@ class PdiPage(QWidget):
     def _refresh_done(self, worklist, akasa, oem, error):
         self.refresh_pending = False
         session = self.controller.session
-        if session is not getattr(self, "_refresh_owner", session) or self.oem_serial.text().strip().upper() != oem:
+        if (session is not getattr(self, "_refresh_owner", session) or self.oem_serial.text().strip().upper() != oem
+                or self.akasa_serial.text().strip().upper() != akasa):
             return
         if self._closing or session is None:
             return
@@ -2011,6 +2068,8 @@ class PdiPage(QWidget):
         for widget in (self.start_button, self.akasa_serial, self.oem_serial, self.range_button, self.export_button,
                        self.save_exit_button, self.end_button, self.recipe_button_scan):
             widget.setEnabled(not active)
+        if self.variant == "baxy":
+            self._serial_fields(self.controller.service.recipe().scan_mode, active)
         for widget in (self.resume_button, self.import_button, self.recipe_button, self.check_button, self.download_button):
             widget.setEnabled(not active)
         self._apply_start_state()
@@ -2218,7 +2277,7 @@ class PdiPage(QWidget):
         self.akasa_serial.clear()
         self.oem_serial.clear()
         self.scan_status.setText("Verify the shutdown message, switch the charger off, then scan the next unit.")
-        self.oem_serial.setFocus()
+        (self.oem_serial if self.oem_serial.isEnabled() else self.akasa_serial).setFocus()
         self.serial_tabs.setCurrentIndex(0)
         if getattr(self.controller.service, "report_error", ""):
             self.set_banner(self.controller.service.report_error)

@@ -173,6 +173,8 @@ class PdiSession:
             raise ValueError("An individual test has no range.")
         a, b = sr.validate_range(first, last)
         for t in self.attempts():
+            if (t.get("recipe") or {}).get("scan_mode") == "akasa":
+                continue
             n = sr.position(t, self.worklist)
             if n is None or not a <= n <= b:
                 raise ValueError(f"Keep already tested serial {t.get('oem') or t['serial']} inside the range.")
@@ -217,10 +219,17 @@ class PdiSession:
     def scan(self, akasa_serial, oem_serial=None) -> ScanResult:
         full = sr.normalise(akasa_serial)
         oem = sr.normalise(oem_serial) or None
+        mode = self._svc.recipe().scan_mode if self._svc.variant == "baxy" else None
+        if mode == "akasa":
+            oem = None
+        elif mode in ("work_order", "shared"):
+            full = ""
         res = lambda st, msg, **k: ScanResult(st, msg, full, oem, **k)
-        if not oem:
+        if not oem and mode != "akasa":
             return res("oem_required", "Scan the OEM serial for this unit.")
-        if self.mode == "wo" and full:
+        if mode in ("akasa", "both") and not full:
+            return res("akasa_required", "Scan the AKASA serial for CAN verification.")
+        if self.mode == "wo" and full and mode is None:
             p = sr.parse(full)
             if not p or not p.prefix:
                 return res("wrong_prefix", "Scan the full charger serial with four ending digits, with or without SB50AL.")
@@ -231,16 +240,21 @@ class PdiSession:
             if seed and (p.prefix != seed.prefix or p.suffix != seed.suffix):
                 return res("wrong_prefix", f"Wrong work-order format. Expected {seed.prefix}####{seed.suffix}. "
                                            "Check the label or switch work orders.")
-        if self.mode == "wo":
+        if self.mode == "wo" and mode != "akasa":
             known = sr.worklist_serials(self._row.get("worklist"))
+            if mode in ("both", "work_order") and known is None:
+                from ..serial_numbers import split_serial_parts
+                parts = split_serial_parts(oem)
+                if not parts or parts[0] != sr.normalise(self.work_order):
+                    return res("oem_not_in_work_order", "Scan a serial for the selected work order.")
             if known is not None and oem not in known:
                 return res("oem_not_in_work_order", f"{oem} is not a unit of {self.work_order}.")
-            n = sr.position({"oem": oem, "serial": full}, self.worklist)
+            n = sr.position({"oem": oem, "serial": "" if mode else full}, self.worklist)
             lo, hi = self.range
             if n is None or not lo <= n <= hi:
                 return res("out_of_range", "Check the OEM serial against the selected work-order range.")
-        same = [t for t in self.attempts() if sr.normalise(t.get("oem")) == oem]
-        if full and any(t["serial"] == full and t.get("oem") and t["oem"] != oem for t in self.attempts()):
+        same = [t for t in self.attempts() if sr.identity(t) == sr.identity({"oem": oem,"serial": full})]
+        if full and oem and any(t["serial"] == full and t.get("oem") and t["oem"] != oem for t in self.attempts()):
             return res("label_conflict", "This AKASA serial is already assigned to a different OEM serial.")
         prev = same[-1] if same else self._svc.store.last_for_oem(oem)
         if full and not prev:
@@ -249,7 +263,7 @@ class PdiSession:
             where = f"Attempt {len(same) + 1} in this session" if same else "Previously tested on this PC"
             return res("retest_needs_confirm", f"RETEST · Previous result {prev.get('result') or 'REVIEW'} · {where} · "
                                               "Earlier results retained.", attempts=len(same), previous_result=prev.get("result"))
-        return res("ok", "Within work-order range" if self.mode == "wo" else "Ready", attempts=0)
+        return res("ok", "Within work-order range" if self.mode == "wo" and oem else "Ready", attempts=0)
 
     # ---- the attempt
     def start_attempt(self, akasa_serial, oem_serial, *, confirm_retest: bool = False, callbacks: Optional[Callbacks] = None,
@@ -732,7 +746,8 @@ class PdiService:
         snapshot = recipe.snapshot()
         if ops is not None:
             snapshot.update(ops.snapshot_extras())
-        same = [t for t in sess.attempts() if sr.normalise(t.get("oem")) == sc.oem_serial]
+        key = sr.identity({"oem": sc.oem_serial, "serial": sc.akasa_serial})
+        same = [t for t in sess.attempts() if sr.identity(t) == key]
         prev = same[-1] if same else st.last_for_oem(sc.oem_serial)
         if sc.akasa_serial and not prev:
             prev = st.last_for_serial(sc.akasa_serial)
@@ -769,7 +784,8 @@ class PdiService:
                 err = f"Instrument error: {exc}"
             if not err:
                 simulation = bool(getattr(load, "simulation", False) or getattr(eic, "simulation", False))
-                cyc = self.make_cycle(sc.oem_serial, load, eic, recipe, clock=self.clock, sleep=self.sleep, stop=stop, on_reading=on_reading,
+                expected = sc.akasa_serial if getattr(recipe, "scan_mode", None) in ("both", "akasa") else sc.oem_serial
+                cyc = self.make_cycle(expected, load, eic, recipe, clock=self.clock, sleep=self.sleep, stop=stop, on_reading=on_reading,
                                on_phase=lambda n, s: safe(cb.on_phase, n, s),
                                on_prompt=lambda k, t: bool(safe(cb.on_prompt, k, t, default=False)),
                                on_log=lambda t: safe(cb.on_log, t))

@@ -86,6 +86,25 @@ class TestCurrentReduction(unittest.TestCase):
     def settle(self):
         return self.cycle._settle_current(40, 57, "Unload")
 
+    def test_ramp_only_requires_fresh_feedback_two_samples_and_trips_on_fault(self):
+        from dataclasses import replace
+        c = self.cycle
+        c.r = replace(c.r, run_unload=False)
+        c.worker.sent_target = (40, self.clock.now())
+        c.load.read.return_value = self.sample
+        self.settle()
+        self.assertEqual(c.load.read.call_count, 3)  # stale, good, good
+        c.load.read.return_value = replace(self.sample, v=54)
+        with self.assertRaisesRegex(station.CycleAbort, "outside"):
+            self.settle()
+        c.load.read.return_value = replace(self.sample, faults=("OCP",))
+        with self.assertRaisesRegex(station.CycleAbort, "fault"):
+            self.settle()
+        c.worker.sent_target = (43, self.clock.now())
+        c.load.read.return_value = self.sample
+        with self.assertRaisesRegex(station.CycleAbort, "timed out"):
+            self.settle()
+
     def test_point2_voltage_ramp_uses_saved_band_and_still_requires_regulation(self):
         from dataclasses import replace
         from unittest.mock import Mock
@@ -580,6 +599,146 @@ class Test16S(unittest.TestCase):
         self.assertEqual(cells["C5"], "INCOMPLETE")
         self.assertGreaterEqual(list(cells.values()).count("SKIPPED"), 8)
 
+    def test_skip_unload_removes_checkpoints_but_preserves_verified_ramp_and_off(self):
+        svc = self.b.svc
+        svc.save_recipe(dict(svc.operating_preset, down1=50, down2=45, down3=40, down4=5,
+                             run_soc=False, run_timeout=False, run_short=False, run_clamp=False,
+                             run_voltage=False, run_cutoff=False, run_unload=False))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(result.shutdown_verified and self.bus.commands[-1])
+        steps = result.details["aft_steps"]
+        self.assertEqual(steps["unload"]["state"], "SKIPPED")
+        for key in ("point1", "point2", "off", "stop", "local"):
+            self.assertEqual(steps[key]["state"], "PASS")
+        can = result.details["can"]
+        self.assertEqual([q["target"] for q in can["unload"]], [5])
+        self.assertEqual([q["target"] for q in can["unload_ramp"]], list(range(47, 5, -3)))
+        self.assertGreater(can["unload_elapsed_s"], 0)
+        dest = self.b.tmp / "ramp.xlsx"
+        svc.export_summary(self.session.id, dest)
+        cells = report_cells(dest)
+        self.assertEqual(cells["C5"], "INCOMPLETE")
+        self.assertIn("Unload checkpoints SKIPPED", str(cells.values()))
+        self.assertIn("Controlled unload", str(cells.values()))
+
+    def _basic_recipe(self):
+        svc = self.b.svc
+        svc.save_recipe(dict(svc.operating_preset, basic_stop=True, run_unload=False,
+                             run_soc=False, run_lcd=False, run_timeout=False, run_restart=False,
+                             run_short=False, run_clamp=False, run_voltage=False, run_cutoff=False))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+
+    def test_basic_stops_under_load_no_reduction_or_restart(self):
+        self._basic_recipe()
+        stops = []
+        def capture(*args):
+            if args[-1]:
+                stops.append(self.b.loads[-1].input_on)
+            self.request(*args)
+        self.bus.station_request = capture
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(stops[0] and result.shutdown_verified)
+        self.assertTrue(all(self.bus.commands[self.bus.commands.index(True):]))
+        start = self.bus.requests.index((50, False))
+        self.assertEqual({a for a,stop in self.bus.requests[start:]}, {50})
+        self.assertFalse(self.restarts)
+        can = result.details["can"]
+        self.assertTrue(can["point_stop_verified"])
+        self.assertNotIn("unload_ramp", can)
+        self.assertNotIn("pause_elapsed_s", can)
+        for key in ("unload", "voltage", "cutoff", "timeout", "restart"):
+            self.assertEqual(result.details["aft_steps"][key]["state"], "SKIPPED")
+        dest = self.b.tmp / "point-stop.xlsx"
+        self.b.svc.export_summary(self.session.id, dest)
+        cells = report_cells(dest)
+        self.assertEqual(cells["C5"], "INCOMPLETE")
+        self.assertIn("Point 2 STOP PASS", str(cells.values()))
+
+    def test_basic_rejects_stop_failure_without_restart(self):
+        self._basic_recipe()
+        def fail(*args):
+            if args[-1]:
+                raise RuntimeError("STOP transmission failed")
+            self.request(*args)
+        self.bus.station_request = fail
+        result = self.attempt()
+        self.assertNotEqual(result.result, "PASS")
+        self.assertFalse(result.shutdown_verified)
+        self.assertFalse(self.restarts)
+        self.assertFalse(result.details["can"].get("point_stop_verified"))
+
+    def test_skip_unload_keeps_low_current_baseline_for_timeout_and_restart(self):
+        svc = self.b.svc
+        svc.save_recipe(dict(svc.operating_preset, run_soc=False, run_short=False, run_clamp=False,
+                             run_unload=False, run_timeout=True, run_restart=True, pause_s=5))
+        self.b.load_kw.update(i_cv53=55, i_cv55=50)
+        result = self.attempt()
+        self.assertEqual(result.result, "PASS", result.reasons)
+        steps = result.details["aft_steps"]
+        self.assertEqual(steps["unload"]["state"], "SKIPPED")
+        for key in ("voltage", "cutoff"):
+            self.assertEqual(steps[key]["state"], "BLOCKED")
+        for key in ("off", "timeout", "restart", "stop", "local"):
+            self.assertEqual(steps[key]["state"], "PASS")
+        self.assertEqual(result.details["can"]["unload"][-1]["target"], 5)
+        self.assertEqual(len(self.restarts), 1)
+        self.assertLessEqual(self.restarts[0][1], 5)
+        self.assertTrue(result.shutdown_verified)
+
+    def _test_scans(self, mode, akasa, oem, mismatch=False):
+        from leanwatts_can.tests.test_pdi_support import OP
+        svc = self.b.svc
+        svc.save_recipe(dict(scan_mode=mode, run_soc=False, run_timeout=False, run_short=False,
+                             run_clamp=False, run_voltage=False, run_cutoff=False))
+        unit = "WO-S00479-1-002"
+        session = svc.open_session(mode="wo", work_order="WO-S00479", operator=OP,
+                                   first=1, last=3, worklist={"serials": [{"serial": unit, "line_seq": 2}]})
+        self.command = svc.recipe().current
+        if mode != "akasa":
+            self.assertEqual(session.scan("EXAMPLE1", "WO-S00479-1-001").status, "oem_not_in_work_order")
+        if mode != "work_order":
+            self.assertEqual(session.scan("", unit).status, "akasa_required")
+        result = self.b.run(session, serial=akasa, oem=oem)
+        if mismatch:
+            self.assertNotEqual(result.result, "PASS")
+            self.assertIn("AKASA serial mismatch", str(result.reasons))
+            self.assertNotIn("on", self.b.loads[-1].commands)
+            return
+        self.assertEqual(result.result, "PASS", result.reasons)
+        self.assertTrue(result.shutdown_verified)
+        self.assertEqual(session.scan(akasa, oem).status, "retest_needs_confirm")
+        self.assertEqual(session.coverage()["tested"], int(bool(oem)))
+        dest = self.b.tmp / "scans.xlsx"
+        svc.export_summary(session.id, dest)
+        cells = report_cells(dest)
+        n = "6" if oem else "8"
+        self.assertEqual(cells["B4"], "Work-order serial")
+        self.assertEqual(cells["C4"], "AKASA serial")
+        self.assertEqual(cells["B"+n], oem or "")
+        self.assertEqual(cells["C"+n], akasa)
+        self.assertEqual(cells["D"+n], "INCOMPLETE")
+        for label, value in (("CAN serial", "EXAMPLE1"),
+                             ("CAN serial comparison", "SKIPPED" if mode == "work_order" else "MATCH")):
+            col, = [key[:-1] for key, v in cells.items() if key.endswith("4") and v == label]
+            self.assertEqual(cells[col+n], value)
+        for gap in ("A5", "A7"):
+            self.assertNotIn(gap, cells)
+
+    def test_distinct_scans_match_the_correct_sources(self):
+        self._test_scans("both", "EXAMPLE1", "WO-S00479-1-002")
+
+    def test_wrong_akasa_does_not_energize_load(self):
+        self._test_scans("both", "WRONG", "WO-S00479-1-002", mismatch=True)
+
+    def test_work_order_only_preserves_can_identity(self):
+        self._test_scans("work_order", "", "WO-S00479-1-002")
+
+    def test_akasa_only_cannot_fill_order_positions(self):
+        self._test_scans("akasa", "EXAMPLE1", None)
+
     def test_operating_setpoints(self):
         svc = self.b.svc
         self.assertEqual(svc.recipe().second_current, 10)
@@ -641,7 +800,13 @@ class Test16S(unittest.TestCase):
         self.assertIn("PF 1.00", report)
         self.assertIn("Automated Functional Test", report)
         self.assertIn("54 V, 55 A", report)
-        self.assertEqual(report.count("EXAMPLE1"), 1)
+        cells = report_cells(dest)
+        # Shared barcode is shown in three separate columns, still one attempt.
+        for header in ("Work-order serial", "AKASA serial", "CAN serial"):
+            column, = [ref[:-1] for ref, text in cells.items() if text == header and ref.endswith("4")]
+            self.assertEqual(cells[column + "5"], "EXAMPLE1")
+            self.assertNotIn(column + "6", cells)
+        self.assertEqual(report.count("EXAMPLE1"), 3)
         self.b.svc.export_summary(self.session.id, dest, "Lead & QA", customer="Example Co", work_order="WO-001",
                                   inspector="Inspector <A>", process="Remote", inspection_date="01 Feb 2026")
         report = "\n".join(report_cells(dest).values())

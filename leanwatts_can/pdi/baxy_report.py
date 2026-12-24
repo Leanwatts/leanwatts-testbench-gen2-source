@@ -106,8 +106,9 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
         return [pt.get("v"), pt.get("a"), dc, pt.get("ac_v"), pt.get("ac_a"), point_estimate(pt)[1]]
 
     columns = ("FW (hex)", "OCV V", "CAN", "SOC / LCD", *headings(1), *COLUMNS[:3], *headings(2),
-               "Max. DC V", *COLUMNS[3:], "Timeout", "Restart", "STOP", "AFT result", "Remarks")
-    headers = ["Work order number", "Final barcode serial number"]
+               "Max. DC V", *COLUMNS[3:], "Timeout", "Restart", "STOP", "AKASA serial", "CAN serial",
+               "CAN serial comparison", "AFT result", "Remarks")
+    headers = ["Work order number", "Work-order serial"]
     if len(specs) > 1:
         headers.append("Spec")
     headers.extend(columns)
@@ -124,6 +125,13 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
         soc = c.get("soc_echoes") or []
         screen = "—"
         skipped = {key for key, step in (d.get("aft_steps") or {}).items() if step.get("state") == "SKIPPED"}
+        if r.get("basic_stop"):
+            notes.append("Point 2 STOP " + (d.get("aft_steps") or {}).get("point_stop", {}).get("state", "not run"))
+            notes.append("Unload SKIPPED")
+        elif "unload" in skipped:
+            notes.append("Unload checkpoints SKIPPED")
+        if _fin(c.get("unload_elapsed_s")):
+            notes.append(f"Controlled unload {c['unload_elapsed_s']:.1f} s")
         if "soc" in skipped:
             screen = "SKIPPED"
         elif "lcd" in skipped:
@@ -151,7 +159,8 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
         elif result == "FAIL" and a.get("result") == "PASS":
             notes.append("Protection check failed")
         own = by_id.get(a.get("session_id")) or session
-        values = [own.get("work_order") or work_order, a.get("oem") or a.get("serial")]
+        mode = r.get("scan_mode")
+        values = [own.get("work_order") or work_order, a.get("oem")]
         if len(specs) > 1:
             values.append(specs[specification(r)])
         values.extend([firmware_hex(c.get("firmware")), m.get("ocv_v"), check(c.get("verified")), screen,
@@ -159,7 +168,8 @@ def _batch(session, rows, by_id, lead="", station="", *, customer="", inspector=
                        peak, *protection[3:],
                        "SKIPPED" if "timeout" in skipped else check(c.get("timeout_verified")) if "timeout_verified" in c else "Not run",
                        "SKIPPED" if "restart" in skipped else check(c.get("restart_verified")) if "restart_verified" in c else "Not run",
-                       check(c.get("stopped"))])
+                       check(c.get("stopped")), a.get("serial") or (a.get("oem") if mode == "shared" else ""),
+                       c.get("serial"), c.get("serial_check") or ("SKIPPED" if mode == "work_order" else "")])
         records.append(values + [result, " / ".join(dict.fromkeys(notes))])
     return dates, left, right, specs, headers, records
 
@@ -205,7 +215,7 @@ table,.spec{font-size:6.5pt}header{font-size:11pt}th,td{padding:4px 2px}td:first
                                     for spec, n in specs.items())
         parts.append(f"<td>{text(name)}</td><td>{requirements}</td></tr>")
     parts.append("</tbody></table>")
-    parts.append("<table><thead><tr><th>Work order number</th><th>Final barcode serial number</th>")
+    parts.append("<table><thead><tr><th>Work order number</th><th>Work-order serial</th>")
     if len(specs) > 1:
         parts.append("<th>Spec</th>")
     parts.append("".join(f"<th>{text(x)}</th>" for x in headers[2 + (len(specs) > 1):]) + "</tr></thead><tbody>")
@@ -248,16 +258,42 @@ def workbook(session, rows, by_id, lead="", station="", **inspection):
     banner(station, ", ".join(sorted(dates)) + "   /   Assumed PF 1.00")
     banner(*right[-1])
     # Keep the result and reason beside the barcode when scrolling.
+    # Keep the first four columns stable for historical imports. Put both
+    # barcode fields together when exporting the new separate scan modes.
+    dual = any((a.get("recipe") or {}).get("scan_mode") in ("both", "work_order", "akasa") for a in rows)
     order = [0, 1, len(headers)-2, len(headers)-1, *range(2, len(headers)-2)]
+    if dual:
+        order.remove(headers.index("AKASA serial"))
+        order.insert(2, headers.index("AKASA serial"))
     labels = [headers[i] for i in order]
-    widths = [26, 46, 17, 48] + [17] * (len(headers)-4)
+    widths = [26, 46] + [17] * (len(headers)-2)
+    widths[labels.index("Remarks")] = 48
+    for i, name in enumerate(labels):
+        if name in ("AKASA serial", "CAN serial", "CAN serial comparison"):
+            widths[i] = 42
     row("".join(cell(f"{col(j)}4", label, 3) for j, label in enumerate(labels, 1)), 40)
+    # Preserve gaps without inventing scans, results or entries in counts.
+    if session.get("mode") == "wo" and session.get("range_first") is not None and session.get("range_last") is not None:
+        from .serials import position
+        positions = {}
+        extra = []
+        lo, hi = session["range_first"], session["range_last"]
+        for attempt, record in zip(rows, records):
+            pos = position(attempt, (by_id.get(attempt.get("session_id")) or session).get("worklist"))
+            if pos is not None and lo <= pos <= hi:
+                positions.setdefault(pos, []).append(record)
+            else:
+                extra.append(record)
+        records = [r for pos in range(lo, hi+1) for r in positions.get(pos, [None])] + extra
     for n, record in enumerate(records, 5):
+        if record is None:
+            row("", 26)
+            continue
         cells = []
         for j, i in enumerate(order, 1):
             value = record[i]
             style = 4
-            if j == 4:
+            if headers[i] == "Remarks":
                 style = 3
             elif _fin(value) and headers[i] != "Spec":
                 style = 6 if headers[i].endswith((" W", "AC V", "AC A", "%")) else 5
