@@ -42,6 +42,10 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.28
+- Sign-in now says when Ops refuses this station's key (revoked or expired)
+  instead of saying the employee number or password is incorrect.
+
 WHAT IS NEW IN 1.2.27
 - Select Basic tests only and Save for CAN STOP under load at Point 2.
   The station verifies output decay before load OFF, then checks final
