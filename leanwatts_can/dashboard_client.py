@@ -103,6 +103,10 @@ def _error_info(exc, api_key=""):
     return code, text
 
 
+KEY_REFUSED = ("Ops did not accept this station's key, so nobody can sign in here. "
+               "Ask an admin for a new key and enter it in Settings > Dashboard.")
+
+
 def _status_error(status, code, text=""):
     suffix = f" ({code})" if code else ""
     text = text.rstrip(".")
@@ -263,13 +267,28 @@ class DashboardClient:
 
     def operator_sign_in(self, employee_id, password):
         """Employee number + password. Returns {"person": {"name", "employee_id"}, "method": "password"}.
-        A wrong password is DashboardError kind "credentials"; an ineligible login is "not_eligible"."""
+        A wrong password is DashboardError kind "credentials"; an ineligible login is "not_eligible"; a bench
+        key that Ops refuses is "auth"."""
         if not isinstance(employee_id, str) or not 1 <= len(employee_id.strip()) <= 64:
             raise ValueError("Enter your employee number.")
         if not isinstance(password, str) or not 1 <= len(password) <= 256:
             raise ValueError("Enter your password.")
-        return self._request("POST", "/operator/sign-in", {"employee_id": employee_id.strip(), "password": password},
-                             status_errors=self._SIGN_IN_ERRORS)
+        try:
+            return self._request("POST", "/operator/sign-in", {"employee_id": employee_id.strip(), "password": password},
+                                 status_errors=self._SIGN_IN_ERRORS)
+        except DashboardError as exc:
+            if exc.kind == "credentials" and self._key_refused():
+                raise DashboardError("auth", exc.status, KEY_REFUSED, exc.code) from None
+            raise
+
+    def _key_refused(self):
+        """Ops answers 401 both for a wrong password and for a bench key it refuses (revoked, expired). The ping
+        carries only the key, so a 401 there means the key. Any other answer leaves the password message as it was."""
+        try:
+            self.ping()
+        except DashboardError as exc:
+            return exc.kind == "auth" and exc.status == 401
+        return False
 
     def web_sign_in_start(self):
         """Ask the dashboard for a browser sign-in. Returns {"request_id", "poll_secret", "url", "expires_at"}."""

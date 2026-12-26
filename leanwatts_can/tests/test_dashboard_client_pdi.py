@@ -4,9 +4,11 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from leanwatts_can.dashboard_client import DashboardClient, DashboardError
+from leanwatts_can.dashboard_client import KEY_REFUSED, DashboardClient, DashboardError
+from leanwatts_can.operator_signin import sign_in_with_password
 
 KEY = "lw_test_key_0123456789abcdef"
+REVOKED_KEY = "lw_test_key_revoked_0123456789"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,6 +30,12 @@ class Handler(BaseHTTPRequestHandler):
         self.server.hits.append({"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                                  "body": json.loads(body) if body else None})
         path = self.path
+        if self.headers.get("X-API-Key") == REVOKED_KEY:
+            return self._json(401, {"error": {"code": "unauthorized", "message": "That API key is not valid, or was revoked."}})
+        if path == "/api/v1/eol/ping":
+            if self.server.ping_fails:
+                return self._json(500, {"error": {"code": "server"}})
+            return self._json(200, {"user": "Bench", "role": "testing"})
         if path == "/api/v1/eol/operator/sign-in":
             who = self.server.hits[-1]["body"]["employee_id"]
             if who == "LW-BAD":
@@ -60,6 +68,7 @@ class PdiClientTests(unittest.TestCase):
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.server.hits = []
+        cls.server.ping_fails = False
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.client = DashboardClient(f"http://127.0.0.1:{cls.server.server_address[1]}", KEY, allow_loopback_http=True, timeout=5)
 
@@ -83,6 +92,36 @@ class PdiClientTests(unittest.TestCase):
             self.assertEqual(caught.exception.kind, kind)
             self.assertIn(text, caught.exception.message)
             self.assertNotIn("key", caught.exception.message.lower())
+
+    def test_a_refused_bench_key_is_not_blamed_on_the_password(self):
+        client = DashboardClient(self.client.base_url, REVOKED_KEY, allow_loopback_http=True)
+        with self.assertRaises(DashboardError) as caught:
+            client.operator_sign_in("LW-131", "pw")
+        self.assertEqual((caught.exception.kind, caught.exception.status), ("auth", 401))
+        self.assertIn("station's key", caught.exception.message)
+        self.assertIn("Settings > Dashboard", caught.exception.message)
+        self.assertNotIn("password", caught.exception.message.lower())
+        self.assertNotIn(REVOKED_KEY, caught.exception.message)
+
+    def test_a_refused_bench_key_reaches_the_person_signing_in(self):
+        client = DashboardClient(self.client.base_url, REVOKED_KEY, allow_loopback_http=True)
+        with self.assertRaises(ValueError) as caught:
+            sign_in_with_password(lambda: client, "LW-131", "pw")
+        self.assertEqual(str(caught.exception), KEY_REFUSED)
+
+    def test_the_key_check_failing_keeps_the_password_message(self):
+        self.server.ping_fails = True
+        self.addCleanup(setattr, self.server, "ping_fails", False)
+        with self.assertRaises(DashboardError) as caught:
+            self.client.operator_sign_in("LW-BAD", "pw")
+        self.assertEqual(caught.exception.kind, "credentials")
+
+    def test_the_key_check_never_carries_the_password(self):
+        with self.assertRaises(DashboardError):
+            self.client.operator_sign_in("LW-BAD", "secret-pw")
+        hit = self.server.hits[-1]
+        self.assertTrue(hit["path"].endswith("/ping"))
+        self.assertFalse(hit.get("body"))
 
     def test_sign_in_validates_input_locally(self):
         for args in (("", "pw"), ("LW-1", ""), ("x" * 65, "pw")):
