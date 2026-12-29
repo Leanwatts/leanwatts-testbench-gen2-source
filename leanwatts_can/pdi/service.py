@@ -220,6 +220,8 @@ class PdiSession:
         full = sr.normalise(akasa_serial)
         oem = sr.normalise(oem_serial) or None
         mode = self._svc.recipe().scan_mode if self._svc.variant == "baxy" else None
+        if self._svc.variant == "standard":
+            mode = "work_order"
         if mode == "akasa":
             oem = None
         elif mode in ("work_order", "shared"):
@@ -531,7 +533,7 @@ class PdiService:
         if not s:
             raise ValueError("Session not found.")
         doc = exports.backup_dict(s, self.store.attempts(session_id), self.store.readings, _now_iso(self.clock))
-        doc["variant"] = self.variant
+        doc["variant"] = getattr(self, "backup_variant", self.variant)
         text = json.dumps(doc, indent=1, allow_nan=False)
         path = Path(path)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, prefix=".", suffix=".tmp") as handle:
@@ -549,7 +551,7 @@ class PdiService:
         except (OSError, ValueError):
             raise ValueError("Choose a session JSON from this application.") from None
         sess, runs = exports.validate_backup(doc)
-        if doc.get("variant", "akasa") != self.variant:
+        if doc.get("variant", "akasa") != getattr(self, "backup_variant", self.variant):
             raise ValueError("This backup belongs to another charger. Select its variant on Home.")
         have = self.store.session(sess["id"])
         if have:
@@ -694,6 +696,8 @@ class PdiService:
             jobs = [(f"{base}_Full.csv", self.export_full_csv)]
             if self.variant == "baxy":
                 jobs.append((f"{base}_AFT.xlsx", self.export_summary))
+            if self.variant == "standard":
+                jobs.append((f"{base}_ATF.xlsx", self.export_summary))
             if self.store.session(session_id)["mode"] == "wo":
                 jobs.append((f"{base}_Range.csv", self.export_range_csv))
             if self.variant == "akasa":
@@ -810,14 +814,14 @@ class PdiService:
         for i, row in enumerate(outcome.rows):  # final rewrite carries the acceptance flags set after each reading
             st.add_reading(aid, i, row)
         complete = outcome.status == "complete"
-        meas, det = summarise(outcome.rows, outcome, complete)
+        meas, det = summarise(outcome.rows, outcome, complete, point_count=getattr(recipe, "point_count", 5))
         pf = det.get("analyzer_pf55")  # retain sign warning for the raw analyzer register
         v = grade(recipe=recipe, completed=complete, shutdown_verified=outcome.off, local_verified=outcome.local,
                   ocv_v=meas["ocv_v"], cutoff_v=meas["cutoff_v"], peak_a=meas["peak_a"], last_stable_a=outcome.last_stable_a,
                   endpoint_confirmed=bool(outcome.event) and complete, simulation=simulation,
                   efficiency_pct=meas["efficiency_pct"], pf=pf, ac_consistent=det["pf_ok"] or meas["v55"] is None,
                   extra_reasons=[outcome.why] if outcome.why else [])
-        if self.variant != "akasa":
+        if self.variant == "baxy":
             v = self.grade_can(recipe, meas, det, outcome, simulation)
         if outcome.event and not outcome.why:
             v.reasons.append(outcome.event)

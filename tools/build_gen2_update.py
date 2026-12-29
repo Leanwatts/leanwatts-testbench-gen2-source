@@ -42,6 +42,12 @@ require the full Setup. Station accounts, settings, recipes, edited test program
 and reports are preserved. The small update replaces changed application files in
 place and keeps a recovery backup.
 
+WHAT IS NEW IN 1.2.28
+- Home > SKD/ SF chargers PDI > Standard ATF > Ruchira 60-20.
+  Test recipe edits the non-CAN settings. Use Add model on Home for another
+  customer. Each profile keeps separate recipes, history and Excel reports.
+  The AKASA and BAXY/CE choices keep their existing settings and sequences.
+
 WHAT IS NEW IN 1.2.27
 - Select Basic tests only and Save for CAN STOP under load at Point 2.
   The station verifies output decay before load OFF, then checks final

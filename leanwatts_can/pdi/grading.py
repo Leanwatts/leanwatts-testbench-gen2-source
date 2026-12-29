@@ -32,7 +32,8 @@ def grade(*, recipe, completed: bool, shutdown_verified: bool, local_verified: b
     reasons = list(extra_reasons)
     warnings = []
     from .recipe import DEFAULTS
-    if (recipe.peak_min, recipe.low, recipe.high) != (DEFAULTS.peak_min, DEFAULTS.low, DEFAULTS.high):
+    if (not hasattr(recipe, "ocv_min") and
+            (recipe.peak_min, recipe.low, recipe.high) != (DEFAULTS.peak_min, DEFAULTS.low, DEFAULTS.high)):
         warnings.append(f"Recipe pass limits differ from the AKASA spec (peak above {recipe.peak_min:g} A, "
                         f"cutoff {recipe.low:g} to {recipe.high:g} V)")
     if _finite(efficiency_pct) and efficiency_pct < recipe.warning:

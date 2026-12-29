@@ -219,7 +219,7 @@ class CalibrationWindow(QMainWindow):
         page.bench_service = lambda: self.pdi_controller.service
         page.is_busy = self._run_active
         page.stop_run = self._stop_shortcut
-        page.local_only = lambda: self.workspace == "pdi" and self.pdi_page.variant == "baxy"
+        page.local_only = lambda: self.workspace == "pdi" and self.pdi_page.variant in ("baxy", "standard")
         page.serial_report_requested.connect(self.pdi_page.serial_report_requested)
         self.pdi_page.work_order_report_requested.connect(self._open_work_order_report)
         for service in (self.outbox_service, self.pdi_outbox_service):
@@ -280,6 +280,11 @@ class CalibrationWindow(QMainWindow):
         self.pdi_variant.setAccessibleName("Customer and charger")
         self.pdi_variant.addItem("AKASA · 57 V / 25 A", "akasa")
         self.pdi_variant.addItem("BAXY/CE 16S · 4855 LCD + EIC", "baxy")
+        from .pdi.standard import Profile
+        self.atf_root = self.data_dir / "standard_atf"
+        for model in Profile.models(self.atf_root):
+            self.pdi_variant.addItem("Standard ATF · " + model, "standard:" + model)
+        self.pdi_variant.addItem("Standard ATF · Add model…", "new_atf")
         self.gen1_card.layout().insertWidget(2, self.pdi_variant)
         self.gen2_card = card("eol", "Gen-2 EoL Calibration", "Calibrate chargers, run tests, program firmware and review reports.", "Open calibration")
         return home
@@ -296,13 +301,33 @@ class CalibrationWindow(QMainWindow):
             return
         if key == "pdi":
             variant = self.pdi_variant.currentData()
-            if variant != self.pdi_page.variant:
+            model = None
+            if variant == "new_atf":
+                from .pdi.standard import Profile, RUCHIRA
+                from .pdi_page import RecipeDialog
+                if self.pdi_controller.busy or self.pdi_page.refresh_pending:
+                    QMessageBox.information(self, "Inspection in progress", "Finish the current operation first.")
+                    return
+                try:
+                    dialog = RecipeDialog(Profile(self.atf_root, RUCHIRA), self, new_model=True)
+                except (ValueError, OSError) as exc:
+                    QMessageBox.warning(self, "Standard ATF", str(exc))
+                    return
+                if not dialog.exec():
+                    return
+                variant = "standard:" + dialog.saved.model
+                self.pdi_variant.insertItem(self.pdi_variant.count() - 1, "Standard ATF · " + dialog.saved.model, variant)
+                self.pdi_variant.setCurrentIndex(self.pdi_variant.findData(variant))
+            if variant.startswith("standard:"):
+                variant, model = variant.split(":", 1)
+            if variant != self.pdi_page.variant or model != getattr(self.pdi_page, "atf_model", None):
                 if self.pdi_controller.busy or self.pdi_page.refresh_pending:
                     QMessageBox.information(self, "Inspection in progress", "Wait until the current operation finishes.")
                     return
                 if self.pdi_controller.session is not None:
                     self.pdi_page._save_exit()
                 self.pdi_controller.switch_service(self._make_pdi_service)
+                self.pdi_page.atf_model = model
                 self.pdi_page.fetch_pdi_results = self.fetch_pdi_results if variant == "akasa" else None
                 self.pdi_page.select_variant(variant)
         self.workspace = key
@@ -434,6 +459,11 @@ class CalibrationWindow(QMainWindow):
         from .pdi.load import MaynuoPdiLoad
         from .pdi.service import PdiService
         reports = self._reports_root()
+        if self.pdi_page.variant == "standard":
+            from .pdi.standard import StandardInspection
+            return StandardInspection(self.atf_root, model=self.pdi_page.atf_model,
+                                      reports_dir=reports / "Standard ATF", eic_factory=EicAnalyzer,
+                                      tool_version=VERSION)
         if self.pdi_page.variant == "baxy":
             from .pdi.variant import CanInspection
             return CanInspection(self.data_dir / "pdi_baxy_4855", reports_dir=reports / "BAXY-CE-4855",

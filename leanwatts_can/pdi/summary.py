@@ -22,8 +22,8 @@ def firmware_label(raw):
     return f"6.6 ({code})" if code == "0x42" else code or "—"
 
 
-def _avg(rows, k):
-    return sum(r[k] for r in rows) / 5 if len(rows) == 5 and all(_fin(r.get(k)) for r in rows) else None
+def _avg(rows, k, count=5):
+    return sum(r[k] for r in rows) / count if len(rows) == count and all(_fin(r.get(k)) for r in rows) else None
 
 
 def _round(x, n=3):
@@ -73,48 +73,50 @@ def point_estimate(point):
     return unity_estimate(*(point.get(k) for k in ("ac_v", "ac_a", "v", "a")))
 
 
-def _stable_pf(samples):
+def _stable_pf(samples, count=5):
     if any(power_factor(t.get("ac"), t.get("amps"), t.get("input")) is None for t in samples):
         return None
-    return power_factor(_avg(samples, "ac"), _avg(samples, "amps"), _avg(samples, "input"))
+    return power_factor(_avg(samples, "ac", count), _avg(samples, "amps", count), _avg(samples, "input", count))
 
 
-def summarise(rows: list, outcome, complete: bool) -> tuple:
+def summarise(rows: list, outcome, complete: bool, *, point_count=5) -> tuple:
     """Return (measurements dict as in contract A2, details dict). `complete` gates the cutoff value."""
+    def avg(samples, field):
+        return _avg(samples, field, point_count)
     a = [r for r in rows if r.get("stable") and r.get("point", 1 if r.get("step") == "CV 53 V" else 0) == 1]
     b = [r for r in rows if r.get("stable") and r.get("point", 2 if r.get("step") == "CV 55 V" else 0) == 2]
     ok = [r["i"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("i"))]
     peak_a = round(max(ok), 3) if ok else None
     pw = [r["power"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("power"))]
     pi = [r["input"] for r in rows if r.get("on") and not r.get("flags") and _fin(r.get("input"))]
-    pf53, pf55 = _stable_pf(a), _stable_pf(b)
-    acw55 = _avg(b, "input")
+    pf53, pf55 = _stable_pf(a, point_count), _stable_pf(b, point_count)
+    acw55 = avg(b, "input")
     pf_ok = pf55 is not None and pf55 > 0 and all(t["input"] != 0 for t in b)
     calculated = abs(acw55) if pf_ok else None
-    v55, i55 = _avg(b, "v"), _avg(b, "i")
+    v55, i55 = avg(b, "v"), avg(b, "i")
     eff = 100 * v55 * i55 / calculated if calculated and calculated > 0 and v55 is not None and i55 is not None else None
-    w55 = _avg(b, "power")
-    measured_eff = 100 * w55 / acw55 if _avg(b, "eff") is not None and acw55 and acw55 > 0 else None
-    w53, acw53 = _avg(a, "power"), _avg(a, "input")
-    eff53 = 100 * w53 / acw53 if _avg(a, "eff") is not None and acw53 and acw53 > 0 else None
+    w55 = avg(b, "power")
+    measured_eff = 100 * w55 / acw55 if avg(b, "eff") is not None and acw55 and acw55 > 0 else None
+    w53, acw53 = avg(a, "power"), avg(a, "input")
+    eff53 = 100 * w53 / acw53 if avg(a, "eff") is not None and acw53 and acw53 > 0 else None
     cutoff = None
     if complete and outcome.cutoff_set_a and outcome.cutoff_set_a > 0 and outcome.event and _fin(outcome.last_v) \
             and outcome.last_stable_a and outcome.last_stable_a > 0:
         cutoff = round(outcome.last_v, 3)
 
     def pt(rr):
-        if not rr or _avg(rr, "v") is None:
+        if not rr or avg(rr, "v") is None:
             return None
-        return {"v": _avg(rr, "v"), "a": _avg(rr, "i"), "ac_v": _avg(rr, "ac"), "ac_a": _avg(rr, "amps"), "pf": _stable_pf(rr)}
+        return {"v": avg(rr, "v"), "a": avg(rr, "i"), "ac_v": avg(rr, "ac"), "ac_a": avg(rr, "amps"), "pf": _stable_pf(rr, point_count)}
 
     m = {"ocv_v": outcome.ocv, "v53": pt(a), "v55": pt(b), "cutoff_v": cutoff, "peak_a": peak_a,
          "max_power_w": cutoff * peak_a if cutoff is not None and peak_a is not None else None,
          "efficiency_pct": eff, "efficiency_validated": False}
-    d = {"i53": _avg(a, "i"), "i55": i55, "v53": _avg(a, "v"), "v55": v55, "w53": w53, "w55": w55, "ac_w53": acw53,
+    d = {"i53": avg(a, "i"), "i55": i55, "v53": avg(a, "v"), "v55": v55, "w53": w53, "w55": w55, "ac_w53": acw53,
          "ac_w55": acw55, "eff53_pct": eff53, "measured_eff55_pct": measured_eff, "pf_ok": pf_ok,
-         "calculated_ac_w55": calculated, "hz53": _avg(a, "hz"), "hz55": _avg(b, "hz"), "pf53": pf53,
-         "analyzer_pf53": _avg(a, "pf"), "analyzer_pf55": _avg(b, "pf"),
-         "pf55": pf55, "eic_dc_a53": _avg(a, "di"), "eic_dc_a55": _avg(b, "di"),
+         "calculated_ac_w55": calculated, "hz53": avg(a, "hz"), "hz55": avg(b, "hz"), "pf53": pf53,
+         "analyzer_pf53": avg(a, "pf"), "analyzer_pf55": avg(b, "pf"),
+         "pf55": pf55, "eic_dc_a53": avg(a, "di"), "eic_dc_a55": avg(b, "di"),
          "max_ac_w": max(pi) if pi else None, "measured_peak_w": max(pw) if pw else None,
          "peak_taper_v": outcome.peak_v, "zero_v": outcome.zero_v, "last_loaded_v": outcome.last_v,
          "last_stable_a": outcome.last_stable_a, "last_set_a": outcome.last_set_a,

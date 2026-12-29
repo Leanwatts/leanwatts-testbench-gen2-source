@@ -398,7 +398,7 @@ def reading_table(readings) -> list:
     """Display items in order: {"kind": "stage", "title"} separators and {"kind": "row", "cells": [...]}."""
     items, current = [], None
     for index, r in enumerate(readings or []):
-        stage = stage_of(r.get("step")) or current or "Setup"
+        stage = r.get("atf_stage") or stage_of(r.get("step")) or current or "Setup"
         if stage != current:
             current = stage
             items.append({"kind": "stage", "title": stage})
@@ -435,6 +435,9 @@ def key_values(attempt) -> list:
 
     add("Open-circuit voltage", m.get("ocv_v"), 3, "V")
     for name, key in (("53 V point", "v53"), ("55 V point", "v55")):
+        recipe = attempt.get("recipe") or {}
+        if recipe.get("recipe") == "Standard ATF 1":
+            name = str(recipe.get("cv1" if key == "v53" else "cv2", "")) + " V point"
         p = m.get(key) or {}
         if _num(p.get("v")) is None:
             out.append((name, "not measured"))
@@ -517,6 +520,12 @@ def build_attempt(attempt, previous, readings) -> dict:
         "limits": {k: recipe.get(k) for k in ("peak_min", "low", "high") if recipe.get(k) is not None},
         "readings": list(readings or []),
     }
+    if recipe.get("recipe") == "Standard ATF 1":
+        item["readings"] = [dict(row) for row in item["readings"]]
+        for row in item["readings"]:
+            if row.get("mode") == "CV" and row.get("on"):
+                row_stage = "Point 1" if row.get("cv") == recipe.get("cv1") else "Point 2"
+                row["atf_stage"] = row_stage
     item["reading_items"] = reading_table(item["readings"])
     item["key_values"] = key_values(item)
     item["events"] = log_events(item)
@@ -536,6 +545,7 @@ def build_serial_detail(session, attempts, readings_for, serial) -> dict:
     first = mine[-1] if mine else {}
     latest = built[-1] if built else None
     return {
+        "atf_model": (first.get("recipe") or {}).get("model"),
         "serial": (first.get("serial") or serial or ""), "oem": first.get("oem") or "",
         "work_order": session.get("work_order") or "", "mode": session.get("mode") or "",
         "session_id": session.get("id") or "", "session_created": session.get("created_at") or "",

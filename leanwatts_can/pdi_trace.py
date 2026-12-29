@@ -133,6 +133,9 @@ class PdiTrace(QWidget):
 
     def set_recipe(self, recipe):
         """Reference lines from the recipe (peak current minimum, cutoff window). A missing recipe omits them."""
+        self.stage_names = STAGE_NAMES
+        if getattr(recipe, "model", None) and hasattr(recipe, "cv1"):
+            self.stage_names = dict(STAGE_NAMES, v53=f"{recipe.cv1:g} V CV", v55=f"{recipe.cv2:g} V CV")
         pg = self._pg
         for item, plot in ((self.threshold, self.a_plot), (self.window, self.v_plot)):
             if item is not None:
@@ -179,7 +182,7 @@ class PdiTrace(QWidget):
             rel = (time.monotonic() - self.buffer.t0) if self.buffer.t0 is not None else None
             if rel is not None:
                 self.buffer.mark_stage(stage, rel)
-            self.stage_label.setText("Stage: " + STAGE_NAMES.get(stage, str(stage)))
+            self.stage_label.setText("Stage: " + getattr(self, "stage_names", STAGE_NAMES).get(stage, str(stage)))
             self._dirty = True
             self._schedule()
 

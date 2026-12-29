@@ -22,6 +22,7 @@ from .stop_in_window import StopButton
 BIG = 17          # body text, px: operators read from a distance
 HUGE = 34         # result banner, px
 STAGE_KEYS = {"Open-circuit voltage": "ocv", "53 V point": "v53", "55 V point": "v55", "Cutoff (current taper)": "cutoff"}
+STAGE_KEYS.update({"Point 1": "v53", "Point 2": "v55"})
 
 
 def _label(text="", *, size=BIG, bold=False, color=None, wrap=True):
@@ -92,7 +93,7 @@ class SerialDetailDialog(QDialog):
         grid.setVerticalSpacing(2)
         self.header_labels = {}
         header = (("OEM serial", detail.get("oem") or detail.get("serial") or "-"),
-                  ("AKASA serial", detail.get("serial") or "-"),
+                  (("ATF model", detail["atf_model"]) if detail.get("atf_model") else ("AKASA serial", detail.get("serial") or "-")),
                   ("Work order", detail.get("work_order") or "Individual test"),
                   ("Session", detail.get("session_id") or "-"),
                   ("Operator", detail.get("operator") or "-"),
