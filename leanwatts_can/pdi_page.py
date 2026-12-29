@@ -96,7 +96,7 @@ def segmented(*buttons):
 class RecipeDialog(QDialog):
     """Edit the test recipe. Limits and ranges come from the engine; the engine validates on save."""
 
-    def __init__(self, service, parent=None):
+    def __init__(self, service, parent=None, *, new_model=False):
         super().__init__(parent)
         self.service = service
         self.fields = getattr(service, "fields", RECIPE_FIELDS)
@@ -176,6 +176,25 @@ class RecipeDialog(QDialog):
                 body.addLayout(actions)
             self.power = caption()
             body.addWidget(self.power)
+        self.model_name = None
+        groups = getattr(service, "groups", ())
+        if groups:
+            self.setMinimumWidth(580)
+            self.setWindowTitle("Standard ATF")
+            heading.setText("Standard ATF · " + ("Add model" if new_model else current["model"]))
+            if new_model:
+                self.model_name = QLineEdit()
+                self.model_name.setPlaceholderText("Customer and model")
+                self.model_name.setMaxLength(40)
+                body.addWidget(self.model_name)
+                body.addWidget(caption("Starting from Ruchira 60-20. Check all four sections before saving."))
+            self.tabs = QTabWidget()
+            for title, keys in groups:
+                panel = QWidget()
+                group_form = QFormLayout(panel)
+                self.tabs.addTab(panel, title)
+                self.forms.update({key: group_form for key in keys})
+            body.addWidget(self.tabs)
         self.spins = {}
         self.checks = {}
         for key, label, default, low, high, step in self.fields:
@@ -261,6 +280,10 @@ class RecipeDialog(QDialog):
                 self.spins[key].valueChanged.connect(self._power_preview)
             self._power_preview()
             self.tabs.setCurrentIndex(0)
+        elif groups:
+            if not new_model and current["model"] == "Ruchira 60-20":
+                for key in ("nominal", "rated"):
+                    self.spins[key].setEnabled(False)
         else:
             body.addLayout(form)
         self.error = theme.NoticeLabel("danger")
@@ -342,8 +365,11 @@ class RecipeDialog(QDialog):
 
     def _save(self):
         try:
-            self.saved = self.service.save_recipe(self.values())
-        except ValueError as exc:
+            if self.model_name is not None:
+                self.saved = self.service.create(self.model_name.text(), self.values())
+            else:
+                self.saved = self.service.save_recipe(self.values())
+        except (ValueError, OSError) as exc:
             self.error.setText(str(exc))
             return
         self.accept()
@@ -415,6 +441,10 @@ class PdiRecipesPage(QWidget):
         self._filter_fields(self.categories.currentIndex())
         values = service.recipe().to_dict()
         self.note.setText("OCV  →  CV 53 V  →  CV 55 V  →  CC taper in 0.1 A steps. Changes apply to future tests.")
+        if self.page.variant == "standard":
+            self.note.setText(f"OCV {values['ocv_min']:g}–{values['ocv_max']:g} V   →   "
+                              f"CV {values['cv1']:g} V   →   CV {values['cv2']:g} V   →   "
+                              f"CC taper by {values['decrement']:g} A   →   Verify load OFF")
         if self.page.variant == "baxy":
             name = "Waveshare USB-CAN-B" if values["adapter"] == "waveshare" else "ZLG USBCAN-I"
             self._step_notes = [f"{name}   /   {note}" for note in service.instructions]
@@ -575,6 +605,9 @@ class PdiReportsPage(QWidget):
         kind = "Simulation" if item.get("simulation") else "Inspection"
         self.summary.setText(f"{kind}  ·  {item.get('tested', 0)} units  ·  {item.get('attempts', 0)} attempts")
         self.formats.addItem("LW PDI (.csv)" if self.page.variant == "baxy" else "Full results (.csv)", "full")
+        if self.page.variant == "standard":
+            self.formats.insertItem(0, "Standard ATF (.xlsx)", "summary")
+            self.formats.setCurrentIndex(0)
         if self.page.variant == "baxy":
             self.formats.addItem("Leanwatts AFT batch report (.xlsx)", "summary")
         if self.page.variant == "akasa":
@@ -1104,6 +1137,8 @@ class PdiPage(QWidget):
 
     @property
     def variant_title(self):
+        if self.variant == "standard":
+            return "Standard ATF · " + self.atf_model
         return "BAXY/CE 16S · Gen2 4855 LCD + EIC" if self.variant == "baxy" else "AKASA 57 V / 25 A"
 
     def select_variant(self, variant):
@@ -1111,6 +1146,7 @@ class PdiPage(QWidget):
             raise RuntimeError("Pause the current work order before changing variant.")
         self.variant = variant
         can = variant == "baxy"
+        standard = variant == "standard"
         self.reset_person_state()
         self._refresh_tried = None
         self._instruments_ok = False
@@ -1121,16 +1157,17 @@ class PdiPage(QWidget):
         self.resume_combo.clear()
         self.log.clear()
         self.inspection_heading.setText(self.variant_title)
-        self.akasa_label.setVisible(True)
-        self.akasa_serial.setVisible(True)
+        self.akasa_label.setVisible(not standard)
+        self.akasa_serial.setVisible(not standard)
         self.akasa_label.setText("AKASA serial (optional)")
         self.akasa_serial.setPlaceholderText("Optional customer label")
         self.akasa_serial.setEnabled(True)
         self.oem_serial.setEnabled(True)
         self.oem_label.setText("Final barcode serial number (required)" if can else "OEM serial (required)")
         self.oem_serial.setPlaceholderText("Scan final barcode" if can else "WO-S00479-1-001")
-        self.akasa_action.setVisible(not can)
-        self.summary_action.setVisible(can)
+        self.akasa_action.setVisible(variant == "akasa")
+        self.summary_action.setText("Standard ATF (.xlsx)..." if standard else "Leanwatts AFT batch report (.xlsx)...")
+        self.summary_action.setVisible(can or standard)
         for key, label, normal in (("pf", "Assumed PF", "Power factor"), ("ac_w", "Est. input", "Input power")):
             self.reading_tiles[key].findChild(QLabel, "TileCaption").setText(label if can else normal)
         self.efficiency_note.setText("Estimated efficiency uses paired AC readings at assumed PF 1.00"
@@ -1143,11 +1180,11 @@ class PdiPage(QWidget):
         self.table.setColumnWidth(8, 125 if can else 110)
         self.table.verticalHeader().setDefaultSectionSize(57 if can else 38)
         self.table.setWordWrap(not can)
-        self.table.setColumnHidden(1, can)
+        self.table.setColumnHidden(1, can or standard)
         self.table.setColumnHidden(6, can)
         self.result_tiles["cutoff_v"].setVisible(not can)
         for col, title in ((4, "Point 2 V"), (5, "Point 2 A")):
-            self.table.horizontalHeaderItem(col).setText(title if can else TABLE_COLUMNS[col])
+            self.table.horizontalHeaderItem(col).setText(title if can or standard else TABLE_COLUMNS[col])
         self.instrument_status.setText("Check the Maynuo and EIC with charger off.")
         self.can_note.setText("BAXY 16S requires Maynuo, EIC and CAN. Scan the exact OEM serial.")
         self.can_note.setVisible(can)
@@ -1167,6 +1204,10 @@ class PdiPage(QWidget):
         self._apply_range_state()
         self._refresh_recipe_panel()
         self._apply_start_state()
+        if self.variant == "standard":
+            self.mode_note.setText("Scan the work-order serial. Standard ATF reports are saved locally." if wo
+                                   else "Scan the unit serial. Standard ATF reports are saved locally.")
+            return
         if self.variant == "baxy":
             self.mode_note.setText("Select serial scans in recipe step 1. Only work-order serials count toward the order.")
             return
@@ -1190,6 +1231,8 @@ class PdiPage(QWidget):
         self.serial_tabs.setTabVisible(1, wo)
         self.serial_tabs.setCurrentIndex(0)
         self.scan_status.setText("Scan the enabled labels." if self.variant == "baxy" else "Scan OEM to start. If using an AKASA label, scan it first.")
+        if self.variant == "standard":
+            self.scan_status.setText("Scan the OEM serial to start.")
         self.session_title.setText(self._title(session))
         self._show_scan_recipe(session)
         self._reset_result()
@@ -1277,6 +1320,8 @@ class PdiPage(QWidget):
 
     def _stage_target(self, key):
         limits = self._recipe_limits
+        if self.variant == "standard" and key in ("v53", "v55") and key in limits:
+            return f"Target {limits[key]:g} V"
         if self.variant == "baxy":
             if key in ("v53", "v55") and key in limits:
                 return f"Target {limits[key]:g} V"
@@ -1316,6 +1361,10 @@ class PdiPage(QWidget):
             recipe = None
         self._recipe_limits = {"low": getattr(recipe, "low", None), "high": getattr(recipe, "high", None),
                                "peak_min": getattr(recipe, "peak_min", None)}
+        if self.variant == "standard" and recipe is not None:
+            self._recipe_limits.update(v53=recipe.cv1, v55=recipe.cv2)
+            self.phase_tiles["v53"].title.setText(f"02  {recipe.cv1:g} V CV")
+            self.phase_tiles["v55"].title.setText(f"03  {recipe.cv2:g} V CV")
         if self.variant == "baxy" and recipe is not None:
             self._serial_fields(recipe.scan_mode, self.controller.busy)
             self.aft_live.reset(recipe)
@@ -1591,6 +1640,10 @@ class PdiPage(QWidget):
             return
         if RecipeDialog(service, self).exec() == QDialog.DialogCode.Accepted:
             self._load_recipe()
+            if self.variant == "standard" and self.controller.session is None:
+                self._instruments_ok = False
+                self.instrument_status.setText("Recipe saved. Recheck Maynuo and EIC with charger OFF.")
+                self._apply_start_state()
             if self.variant == "baxy" and self.controller.session is None:
                 self._instruments_ok = False
                 self.instrument_status.setText("Recipe saved. Check CAN, Maynuo and EIC with the charger OFF.")
@@ -1851,7 +1904,7 @@ class PdiPage(QWidget):
         self.range_button.setVisible(not individual)
         pending = [str(item) for item in coverage.get("pending", [])]
         self.pending_label.setText(f"Pending ({len(pending)})" if not individual else "")
-        self.work_order_report_button.setVisible(not individual and self.variant != "baxy")  # only these reach Ops
+        self.work_order_report_button.setVisible(not individual and self.variant == "akasa")  # only these reach Ops
         self.pending_list.clear()
         from .pdi import serials as sr
         worklist = getattr(session, "worklist", None)
@@ -1890,6 +1943,8 @@ class PdiPage(QWidget):
                         item.setFont(theme.ui_font(13))
                         can = (row.get("details") or {}).get("can", {})
                         item.setToolTip(f"OEM {value} · {stamp} · FW {firmware_label(can.get('firmware'))} · CAN {can.get('serial') or 'unverified'}")
+                    elif self.variant == "standard":
+                        item.setToolTip(f"OEM {value or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
                     else:
                         item.setToolTip(f"OEM {value or '—'}\nAKASA {values[1] or '—'}\nPeak {values[7]} A  ·  Cutoff {values[6]} V")
                 self.table.setItem(index, column, item)
@@ -1921,6 +1976,10 @@ class PdiPage(QWidget):
         self._queue_status()
 
     def _queue_status(self):
+        if self.variant == "standard":
+            self.send_status.setText("Standard ATF · saved locally")
+            self.retry_button.hide()
+            return
         if self.variant == "baxy":
             self.send_status.setText("LW PDI · saved locally")
             self.retry_button.hide()
@@ -2371,6 +2430,9 @@ class PdiPage(QWidget):
         if not session_id:
             return
         service = self.controller.service
+        if self.variant == "standard":
+            return self._export("Standard ATF", "ATF.xlsx", "Excel workbook (*.xlsx)",
+                                service.export_summary, session_id)
         session = service.store.session(session_id) or {}
         dialog = QDialog(self)
         dialog.setWindowTitle("Leanwatts AFT batch report")
